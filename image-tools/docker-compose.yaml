@@ -37,6 +37,7 @@ services:
     user: "1000:1000"
     volumes:
       - "./data/openlist:/opt/openlist/data"
+      - "${HOME}/Documents/backup:/backup"
     ports:
       - "5244:5244"
     environment:

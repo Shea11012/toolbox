@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "skills": {
+    "sctl": {
+      "source": "scriptscat/sctl",
+      "sourceType": "github",
+      "skillPath": "skills/sctl/SKILL.md",
+      "computedHash": "0f1a6a5ca5be8373f7798438281030cba6f923189a1e2d1afb4973f35b0fb064"
+    }
+  }
+}
