@@ -17,7 +17,7 @@
 
 ## 自定义 provider 与补充理由
 
-转换脚本的三个自定义 provider 使用 `http://arch.local/assets/rules/` 下对应的 YAML 文件，格式为 `payload` 域名列表，按 domain provider 加载。规则文件修改后还需发布到这些地址；仓库文件存在不代表 HTTP 服务已经更新，具体发布流程待核实。
+转换脚本的三个自定义 provider 使用 `http://myarch/assets/rules/` 下对应的 YAML 文件，格式为 `payload` 域名列表，按 domain provider 加载。规则文件修改后还需发布到这些地址；仓库文件存在不代表 HTTP 服务已经更新，具体发布流程待核实。
 
 fake-IP 排除项同时引用上游 `fake_ip_filter_domain` 和本地 `custom-fake-ip-filter`。保留本地的 `stun1.l.google.com`、`stun2.l.google.com`、`stun3.l.google.com`、`stun4.l.google.com` 与 `ntp.*.cn`：原核对发现上游 `+.stun.*.*.*` 不覆盖这些 `stun1` 至 `stun4` 域名，`ntp.*.com` 也不覆盖 `.cn`。这些补充项用于让相应 STUN / NTP 域名解析得到真实地址；后续精简前应重新核对上游覆盖范围。
 

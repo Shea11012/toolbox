@@ -22,19 +22,19 @@ const ipRuleProvider = (url) => defaultRuleProvider(url, "ipcidr");
 const ruleProviders = {
 	"custom-proxy": {
 		...domainRuleProvider(
-			"http://arch.local/assets/rules/custom_proxy.yaml",
+			"http://myarch/assets/rules/custom-proxy.yaml",
 		),
 		format: "yaml",
 	},
 	"custom-direct": {
 		...domainRuleProvider(
-			"http://arch.local/assets/rules/custom-direct.yaml",
+			"http://myarch/assets/rules/custom-direct.yaml",
 		),
 		format: "yaml",
 	},
 	"custom-fake-ip-filter": {
 		...domainRuleProvider(
-			"http://arch.local/assets/rules/custom-fake-ip-filter.yaml",
+			"http://myarch/assets/rules/custom-fake-ip-filter.yaml",
 		),
 		format: "yaml",
 	},
