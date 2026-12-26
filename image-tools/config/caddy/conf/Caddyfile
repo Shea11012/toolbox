@@ -1,13 +1,11 @@
 {
 	order upload before file_server
 	log {
-		level debug
+		level INFO
 	}
 }
 
-# sub-store - 直接反代，自动添加 API 路径前缀
 :8080 {
-	# rewrite * ?api=/2cXaAxRGfddmGz2yx1wA{uri}
 	reverse_proxy sub-store:3002
 }
 
@@ -17,45 +15,66 @@
 }
 
 :80 {
+	encode zstd gzip
+	redir /assets /assets/ 308
 	handle_path /assets/* {
-		# 兼容规则文件整理前的订阅地址，文件统一存放于 /srv/rules。
-		@legacyClash path /clash/*
-		uri @legacyClash replace /clash/ /rules/
-		@legacySubStore path /rules/sub-store/*
-		uri @legacySubStore replace /rules/sub-store/ /rules/
-		root * /srv
-		file_server browse
-	}
-
-	handle_path /upload {
-		upload {
-			dest_dir /srv
-			response_template templates/upload-resp-template.txt
+		root * /srv/assets
+		route {
+			@legacy path /clash/*
+			uri @legacy replace /clash/ /rules/ 1
+			@sub path /rules/sub-store/*
+			uri @sub replace /rules/sub-store/ /rules/ 1
+			rewrite /rules/custom_proxy.yaml /rules/custom-proxy.yaml
+			header /rules/* Cache-Control no-cache
+			header /uploads/* Content-Disposition attachment
+			header X-Content-Type-Options nosniff
+			file_server browse
 		}
 	}
 
-	# CPA Manager
-	handle_path /cpa* {
-		redir http://{http.request.host}:18317{uri} permanent
+	handle /upload {
+		@allowed {
+			method POST
+			remote_ip 127.0.0.1 100.64.0.0/10
+		}
+		route {
+			request_body {
+				max_size 32MiB
+			}
+			handle @allowed {
+				upload {
+					dest_dir /srv/assets/uploads
+					response_template /srv/templates/upload-resp-template.txt
+				}
+			}
+			handle {
+				respond 403
+			}
+		}
 	}
 
-	# gpt-load - 重定向到直接端口
-	handle_path /gpt-load* {
-		redir http://{http.request.host}:3001{uri} permanent
+	@cpa path /cpa /cpa/*
+	handle @cpa {
+		uri strip_prefix /cpa
+		redir http://{host}:18317{uri} 302
 	}
 
-	# openlist - 重定向到直接端口
-	handle_path /openlist* {
-		redir http://{http.request.host}:5244{uri} permanent
+	@gpt-load path /gpt-load /gpt-load/*
+	handle @gpt-load {
+		uri strip_prefix /gpt-load
+		redir http://{host}:3001{uri} 302
 	}
 
-	handle_path /sub-store {
-		redir http://{http.request.host}:8080?api=/2cXaAxRGfddmGz2yx1wA permanent
+	@openlist path /openlist /openlist/*
+	handle @openlist {
+		uri strip_prefix /openlist
+		redir http://{host}:5244{uri} 302
 	}
-
-	handle /debug {
-#		header Content-Type "application/json; charset=utf-8"
-		templates
-		respond `{{toRawJson .Req.Header}}` 200
+	handle /sub-store {
+		header Cache-Control no-store
+		redir http://{host}:8080/?api={env.SUB_STORE_FRONTEND_BACKEND_PATH} 302
+	}
+	handle {
+		respond 404
 	}
 }

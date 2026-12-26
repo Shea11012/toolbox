@@ -39,3 +39,7 @@ bash image-tools/backup.sh restore "$HOME/backup/image-tools"
 这两个动作都会调用 Compose 停服务，完成后再启动。当前 Compose 未定义 `openviking`，脚本还会忽略停启服务命令的失败；使用前需核对实际服务清单并确认停机成功，不能把脚本继续执行当作一致性保障。此入口尚未在本次整理中验证，也不等同于 [OpenList 文件归档脚本](openlist-backup/README.md#手动运行)。
 
 文件归档脚本只打包接收目录，归档前需暂停客户端写入；上传失败时按其 [重试说明](openlist-backup/README.md#上传重试) 使用原归档。自动调度、版本清理及真实客户端备份插件的待办统一记录在[验证与未完成事项](openlist-backup/README.md#验证与未完成事项)。
+
+## Caddy 部署说明
+
+在本目录权限为 600 的 `.env` 中设置 `SUB_STORE_FRONTEND_BACKEND_PATH`，与 Sub-Store 保持一致。`CADDY_TAIL_IP` 默认是 myarch 的 Tailscale IPv4。确保 tailscale0 先就绪。80/8080 绑定回环和 Tailnet 地址，8081 仅回环。规则目录只读，上传目录为 `data/uploads`，POST /upload 上限 32 MiB。旧 /assets/clash/ 和 /assets/rules/sub-store/ 转至 /assets/rules/。旧域名必须能解析到新监听地址。
