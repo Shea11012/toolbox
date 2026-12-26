@@ -11,6 +11,11 @@
 	reverse_proxy sub-store:3002
 }
 
+# vdf-web - 使用独立端口，应用根路径固定为 /
+:8081 {
+	reverse_proxy vdf-web:8080
+}
+
 :80 {
 	handle_path /assets/* {
 		# 兼容规则文件整理前的订阅地址，文件统一存放于 /srv/rules。

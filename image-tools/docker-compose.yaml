@@ -10,6 +10,7 @@ services:
     ports:
       - "80:80"
       - "8080:8080"
+      - "127.0.0.1:8081:8081" # vdf
       - "443:443"
       - "443:443/udp"
     volumes:
@@ -63,6 +64,26 @@ services:
       timeout: 5s
       retries: 5
       start_period: 10s
+    restart: unless-stopped
+
+  vdf-web:
+    image: ghcr.io/0x90d/vdf-web:latest
+    container_name: vdf-web
+    user: "1000:1000"
+    environment:
+      - HOME=/data
+      - XDG_CONFIG_HOME=/data/config
+      - XDG_STATE_HOME=/data/state
+      - TZ=Asia/Shanghai
+      - VDF_WEB_AUTH=false
+    volumes:
+      - ./data/vdf:/data
+      - type: bind
+        source: /mnt/media
+        target: /media
+        bind:
+          propagation: rslave
+      - /home/mxy/Videos/heiheihei:/media/heiheihei
     restart: unless-stopped
 
 volumes:

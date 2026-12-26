@@ -6,13 +6,14 @@
 
 | 入口 | 功能与注意事项 |
 | --- | --- |
-| [`docker-compose.yaml`](docker-compose.yaml) | Compose 部署入口，当前定义 Caddy 上传服务、Sub-Store、OpenList 与 PostgreSQL；服务和挂载以该文件为准。 |
+| [`docker-compose.yaml`](docker-compose.yaml) | Compose 部署入口，当前定义 Caddy 上传服务、Sub-Store、OpenList、PostgreSQL 与 VDF Web；服务和挂载以该文件为准。 |
 | [`caddy/Dockerfile`](caddy/Dockerfile) | 构建包含 `caddyv2-upload` 模块的 Caddy 镜像。 |
 | [`config/`](config/) | 服务配置与启动辅助文件；PostgreSQL 的 [`startup-wrapper.sh`](config/postgres/startup-wrapper.sh) 等待数据库就绪后执行挂载的 `startup.sql`，每次容器启动都会执行，SQL 应可重复运行。 |
 | `data/` | 本机容器数据，已由 [`.gitignore`](.gitignore) 排除；不作为可分发配置。 |
-| [`backup.sh`](backup.sh) | 容器数据备份与恢复，操作 `data/` 并调用 Compose 停止、启动相关服务，见下节。 |
 | [`openlist-backup/`](openlist-backup/README.md) | WebDAV 文件接收、手动归档、上传重试与恢复验证；与容器数据备份分开使用。 |
 | [`justfile`](justfile) | 旧的便捷命令：`load` 调用 `docker-compose up -d`，`test` 列出容器；`backup-openlist` 仍从 `./openlist/data/data.db` 复制，路径与当前 `data/openlist/` 不一致，使用前需处理此待办。 |
+
+VDF Web 以宿主机用户 `1000:1000` 运行，配置和扫描数据库保存在 `data/vdf/`，全部媒体设备统一从 `/mnt/media` 映射到容器 `/media`，本机 `/home/mxy/Videos/heiheihei` 额外映射到 `/media/heiheihei`，由 Caddy 通过 `http://127.0.0.1:8081` 反向代理到容器 `8080`，Compose 不再直接暴露 VDF 端口。VDF Web 的页面与 API 使用根路径 `/`，因此采用独立端口反代，未挂载到 80 端口的子路径。认证通过 `VDF_WEB_AUTH=false` 关闭，且端口仅绑定 `127.0.0.1`；`/mnt/media` 需预先存在并挂载媒体设备。媒体卷可写，以支持在 Web 界面删除重复视频。去重设置保存在 `data/vdf/config/VDF/web-settings.json`：扫描目录 `/media`，仅处理视频，每个视频均匀采样 5 帧，启用 pHash（默认要求至少 60% 采样帧通过 96% 相似度阈值），包含离线记录并比对整个数据库。
 
 从项目根目录定位 Compose：
 
