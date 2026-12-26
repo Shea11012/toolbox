@@ -4,31 +4,37 @@ const ruleOptionsEnable = {
 	"Android 模式": false,
 	"启用 Tailscale": true,
 	"启用自定义规则": true,
+	"本机规则服务器": false,
 };
 
 // https://clashparty.org/docs/guide/override/javascript
-const domainRuleProvider = (url, format = "yaml") => {
-	return {
-		type: "http",
-		interval: 86400,
-		url,
-		behavior: "domain",
-		format,
-	};
-};
-
 const tailnetSuffix = "tailf108c1.ts.net";
+const localOutbound = "Local-DIRECT";
+const tailnetOutbound = "Tailscale-DIRECT";
 
-function patchRuleProviders(config) {
-	config["rule-providers"] = {
-		...config["rule-providers"],
-		"custom-proxy": domainRuleProvider(
-			"http://myarch/assets/rules/custom-proxy.yaml",
-		),
-		"custom-direct": domainRuleProvider(
-			"http://myarch/assets/rules/custom-direct.yaml",
-		),
-	};
+function addDirectOutbound(config, name, iface) {
+	config.proxies = [
+		...(config.proxies || []).filter((proxy) => proxy.name !== name),
+		{ name, type: "direct", "interface-name": iface },
+	];
+}
+
+function patchRuleProviders(config, local, tailscale) {
+	// 服务器访问自身用回环；远端下载才绑定 Tailscale 接口。
+	const host = local ? "127.0.0.1" : `myarch.${tailnetSuffix}`;
+	const proxy = local ? localOutbound : tailscale ? tailnetOutbound : null;
+	const providers = config["rule-providers"] || {};
+	for (const name of ["custom-direct", "custom-proxy"]) {
+		providers[name] = {
+			type: "http",
+			interval: 86400,
+			url: `http://${host}/assets/rules/${name}.yaml`,
+			behavior: "domain",
+			format: "yaml",
+		};
+		if (proxy) providers[name].proxy = proxy;
+	}
+	config["rule-providers"] = providers;
 }
 
 function patchCustomRules(config) {
@@ -43,22 +49,12 @@ function patchCustomRules(config) {
 }
 
 function patchTailscaleDNS(config) {
-	const outbound = {
-		name: "Tailscale-DIRECT",
-		type: "direct",
-		"interface-name": "tailscale0",
-	};
-	config.proxies = [
-		...(config.proxies || []).filter((proxy) => proxy.name !== outbound.name),
-		outbound,
-	];
-
 	const dns = config.dns || {};
 	const domain = "+." + tailnetSuffix;
 	// 仅将本 Tailnet 的完整域名交给 Quad100，不接管公网 DNS 或短名称。
 	dns["nameserver-policy"] = {
 		...dns["nameserver-policy"],
-		[domain]: [`udp://100.100.100.100:53#${outbound.name}`],
+		[domain]: [`udp://100.100.100.100:53#${tailnetOutbound}`],
 	};
 	if (dns["enhanced-mode"] === "fake-ip") {
 		const mode = dns["fake-ip-filter-mode"] || "blacklist";
@@ -75,12 +71,16 @@ function patchTailscaleDNS(config) {
 }
 
 function main(config) {
+	const desktop = !ruleOptionsEnable["Android 模式"];
+	const local = desktop && ruleOptionsEnable["本机规则服务器"];
+	const tailscale = desktop && ruleOptionsEnable["启用 Tailscale"];
 	if (ruleOptionsEnable["启用自定义规则"]) {
-		patchRuleProviders(config);
+		if (local) addDirectOutbound(config, localOutbound, "lo");
+		patchRuleProviders(config, local, tailscale);
 		patchCustomRules(config);
 	}
-	// 手机改用官方 Tailscale App；仅电脑需要绑定 tailscale0。
-	if (!ruleOptionsEnable["Android 模式"] && ruleOptionsEnable["启用 Tailscale"]) {
+	if (tailscale) {
+		addDirectOutbound(config, tailnetOutbound, "tailscale0");
 		patchTailscaleDNS(config);
 	}
 	return config;
