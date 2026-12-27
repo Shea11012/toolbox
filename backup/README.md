@@ -33,7 +33,7 @@
 | 云端目标目录 | `alist:/baidu/backup/restic/myarch` | `BACKUP_CLOUD_DIR` 或 `--remote REMOTE:PATH` |
 | 本机 OpenList WebDAV | `http://127.0.0.1:5244/dav` | `RCLONE_CONFIG_ALIST_URL` |
 
-仓库、状态均放在源外，互不嵌套。云端覆盖路径必须以本机设备段结尾，不含其他设备段。仅 myarch 默认使用回环 URL；笔记本访问 alist 必须显式设置 `RCLONE_CONFIG_ALIST_URL`，不改配置。共享 resources / notes 的 `upload.py --apply` 和回读只在 myarch 执行；笔记本可离线预览。快照追加、发布和清理前检查仓库全部快照的 hostname，混库、来源不明则停止。只读恢复仍可手选仓库或下载包。
+仓库、状态均放在源外，互不嵌套。云端覆盖路径必须以本机设备段结尾，不含其他设备段。仅 myarch 默认使用回环 URL；笔记本访问 alist 必须显式设置 `RCLONE_CONFIG_ALIST_URL`，不改配置；2026-12-27 实测 y7000p 可用 `RCLONE_CONFIG_ALIST_URL=http://myarch:5244/dav`（需 myarch 在线且 OpenList 监听可达）完成上传和回读。共享 resources / notes 的 `upload.py --apply` 和回读只在 myarch 执行；笔记本可离线预览。快照追加、发布和清理前检查仓库全部快照的 hostname，混库、来源不明则停止。只读恢复仍可手选仓库或下载包。
 
 ## 首次准备
 
