@@ -5,7 +5,7 @@ import os
 import stat
 from pathlib import Path
 
-from _device import DATA, SOURCE, check_paths, local_device, state_dir
+from _device import SOURCE, check_paths, state_dir
 
 ROOTS = ("apps", "extensions", "secrets", "resources", "notes")
 VAULT = Path("secrets/keepassxc/Passwords.kdbx")
@@ -14,8 +14,7 @@ VAULT = Path("secrets/keepassxc/Passwords.kdbx")
 def paths():
     source = SOURCE.expanduser().resolve(strict=True)
     state = state_dir()
-    repo = Path(os.getenv("BACKUP_REPOSITORY") or DATA / "restic" / local_device())
-    check_paths(source, repo, state)
+    check_paths(source, state)
     if not source.is_dir():
         raise ValueError("Missing source")
     return source, state

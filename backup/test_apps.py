@@ -47,7 +47,7 @@ class AppBackup(unittest.TestCase):
         env = dict(HOME=str(self.root), TMPDIR=str(self.root), PATH=os.defpath)
         self.enterContext(patch.dict(os.environ, env, clear=True))
         self.enterContext(patch.multiple(_device, DEVICE="myarch", SOURCE=self.source,
-                                         state_dir=lambda: state_dir(self.state)))
+                                         STATE_HOME=self.root / ".local/state", state_dir=lambda: state_dir(self.state)))
 
     def fake_export(self, path, limit):
         apps._write(path, self.data[MAGPIE])

@@ -1,31 +1,20 @@
-"""Private snapshot and verified-file baselines. Callers serialize updates with pending.lock."""
+"""Private app status and verified-file baselines. Callers serialize updates with pending.lock."""
 
 import hashlib
 import json
 import os
-import re
 import stat
-import subprocess
-import tarfile
 import zipfile
 import zlib
-from contextlib import contextmanager
-from datetime import datetime
 from pathlib import Path
 
 import _native
 from _books import matches_archive, sha256_file
-from _device import (DATA, HOST, HOSTS, atomic, configure_auth, event, local_device, locked, now, scope,
-                     state_dir, target_id)
-from _scan import ROOTS, ignored, scan
-from retention import restic
+from _device import atomic, event, local_device, locked, now, preserve, scope, target_id
+from _scan import ROOTS, scan
 
 CORE = ROOTS[:3]
 REMOTE = "alist:/baidu/backup"
-
-
-def repository():
-    return Path(os.getenv("BACKUP_REPOSITORY") or DATA / "restic" / local_device()).expanduser().resolve()
 
 
 def load(path, **identity):
@@ -43,9 +32,9 @@ def path_id(rel):
     return hashlib.sha256(os.fsencode(rel)).hexdigest()
 
 
-def verified_manifest(state, source):
+def verified_manifest(state, source, url=None):
     token = scope(str(source))
-    target = target_id(REMOTE)
+    target = target_id(REMOTE, url)
     path = state / f"verified-{token[:16]}-{target[:16]}.json"
     return path, load(path, source=token, target=target)
 
@@ -64,94 +53,6 @@ def verification(state, source, rel, digest, packaged=False):
               group=rel.parts[0], target=data["target"], item=key)
 
 
-def timestamp_ns(value):
-    # fromisoformat truncates fractional seconds beyond microseconds.
-    stamp = datetime.fromisoformat(value)
-    fraction = value.partition(".")[2].split("+")[0].split("-")[0].rstrip("Z")
-    return int(stamp.replace(microsecond=0).timestamp()) * 10**9 + int(fraction.ljust(9, "0"))
-
-
-@contextmanager
-def dump(repo, snapshot, name):
-    args = ["restic", "--no-cache", "--repo", repo, "dump", snapshot, name]
-    with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
-        with proc.stdout as stream:
-            yield stream
-            while stream.read(1024 * 1024):  # tar padding
-                pass
-        if proc.wait():
-            raise ValueError("Snapshot dump failed")
-
-
-def sha(stream):
-    return hashlib.file_digest(stream, "sha256").hexdigest()
-
-
-def archive_hashes(repo, snapshot):
-    hashes = {}
-    with dump(repo, snapshot, "/") as stream, tarfile.open(fileobj=stream, mode="r|") as archive:
-        for item in archive:
-            key = path_id(Path(item.name.lstrip("/")))
-            if item.isfile():
-                with archive.extractfile(item) as member:
-                    hashes[key] = sha(member)
-            elif item.issym():
-                hashes[key] = "link:" + path_id(item.linkname)
-            elif item.islnk():
-                hashes[key] = hashes[path_id(Path(item.linkname.lstrip("/")))]
-    return hashes
-
-
-def changed_paths(repo, previous, current):
-    # Only reuse bytes when restic confirms unchanged content, never on mtime alone.
-    try:
-        lines = restic(repo, "diff", "--json", "--metadata", previous, current, quiet=True).splitlines()
-    except subprocess.CalledProcessError:
-        return None  # old snapshot pruned: rebuild from the new dump
-    changes = [json.loads(line) for line in lines]
-    if not changes or changes[-1].get("target_snapshot") != current or changes[-1].get("source_snapshot") != previous:
-        return None
-    return {path_id(Path(item["path"].lstrip("/"))) for item in changes[:-1]
-            if item.get("modifier") != "U"}
-
-
-def snapshot_files(repo, snap, data):
-    ident = snap["id"]
-    previous = data.get("snapshot")
-    if previous == ident:
-        return data["baseline"]
-    old = data.get("baseline", {})
-    changed = changed_paths(repo, previous, ident) if previous else None
-    result, missing = {}, {}
-    for line in restic(repo, "ls", "--json", ident, quiet=True).splitlines():
-        node = json.loads(line)
-        if node.get("type") not in ("file", "symlink"):
-            continue
-        rel = Path(node["path"].lstrip("/"))
-        if rel.parts[0] not in CORE or any(ignored(p) for p in (rel, *rel.parents[:-1])):
-            continue
-        key = path_id(rel)
-        if key in result:
-            raise ValueError("Duplicate snapshot entry")
-        result[key] = dict(times=[timestamp_ns(node[k]) for k in ("mtime", "ctime")])
-        if (changed is not None and key in old and key not in changed and
-                old[key]["digest"].startswith("link:") == (node["type"] == "symlink")):
-            result[key]["digest"] = old[key]["digest"]
-        elif node["type"] == "symlink" and "linktarget" in node:
-            result[key]["digest"] = "link:" + path_id(node["linktarget"])
-        else:
-            missing[key] = node
-    if missing and (changed is None or any(n["type"] != "file" for n in missing.values())):
-        hashes = archive_hashes(repo, ident)
-        for key in missing:
-            result[key]["digest"] = hashes[key]
-    else:
-        for key, node in missing.items():
-            with dump(repo, ident, node["path"]) as stream:
-                result[key]["digest"] = sha(stream)
-    return result
-
-
 def local_digest(fd, name, info):
     if stat.S_ISLNK(info.st_mode):
         digest = "link:" + path_id(os.readlink(name, dir_fd=fd))
@@ -160,7 +61,7 @@ def local_digest(fd, name, info):
         with os.fdopen(os.open(name, flags, dir_fd=fd), "rb") as stream:
             if not os.path.samestat(info, os.fstat(stream.fileno())):
                 raise FileNotFoundError("Replaced during scan")
-            digest = sha(stream)
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
     else:
         return None
     after = os.stat(name, dir_fd=fd, follow_symlinks=False)
@@ -212,22 +113,21 @@ def package_proof(folder, files, cache, digests, previous):
     return None
 
 
-def refresh(state, source, repo=None, *, snap=None, watch=None, url=None):
+def refresh(state, source, *, watch=None, url=None):
     path = state / "pending.json"
-    identity = dict(source=scope(str(source)))
-    if repo is not None:
-        identity['repository'] = scope(str(repo))
-    data = load(path, **identity)
-    if snap is not None:
-        if (HOSTS.get(snap.get("hostname")) != local_device() or
-                set(snap.get("paths", [])) != {str(source / name) for name in CORE}):
-            # A foreign snapshot may be described, never promoted as this source's baseline.
-            data = {k: data[k] for k in ("source", "repository", "device", "version")}
-        else:
-            data.update(baseline=snapshot_files(repo, snap, data), snapshot=snap["id"])
-    baseline = data.get("baseline", {}) if repo is not None else {}
+    if path.is_symlink():
+        raise ValueError("Unsafe state file")
+    data = dict(source=scope(str(source)), device=local_device(), version=1)
+    previous = {}
+    if path.exists():
+        raw = path.read_bytes().decode()
+        previous = json.loads(raw)
+        if previous.keys() & {"repository", "snapshot", "baseline"} or "core" in previous.get("summary", {}):
+            preserve(state, path.name, raw)
+        if not all(previous.get(k) == v for k, v in data.items()):
+            previous = {}
     uncovered = 0
-    _, manifest = verified_manifest(state, source)
+    _, manifest = verified_manifest(state, source, url)
     verified = manifest.get("files", {})
     cache = {}
     packaged = {k: v["digest"] for k, v in verified.items() if v["group"] == "resources" and v["packaged"]}
@@ -251,11 +151,11 @@ def refresh(state, source, repo=None, *, snap=None, watch=None, url=None):
                 if parent in courses:
                     courses[parent][1][rel] = key
                     member = True
-        if not member and key not in baseline and key not in verified:
+        if not member and key not in verified:
             return
         if member and info.st_nlink != 1:
             return
-        cached = data.get("cache", {}).get(key)
+        cached = previous.get("cache", {}).get(key)
         digest = cached[1] if cached and cached[0] == meta else local_digest(fd, rel.name, info)
         if digest is not None:
             cache[key] = [meta, digest]
@@ -265,7 +165,7 @@ def refresh(state, source, repo=None, *, snap=None, watch=None, url=None):
     for folder, (keys, files) in courses.items():
         try:
             proof = package_proof(folder, files, cache, [packaged[k] for k in keys],
-                                  data.get("packages", {}).get(keys[0]))
+                                  previous.get("packages", {}).get(keys[0]))
         except (OSError, ValueError, RuntimeError, EOFError, zipfile.BadZipFile, zlib.error):
             proof = None  # Missing, unsafe or corrupt packages must not stop the monitor.
         if proof:
@@ -273,15 +173,7 @@ def refresh(state, source, repo=None, *, snap=None, watch=None, url=None):
             covered.update(files.values())
             proofs[keys[0]] = proof
     data["packages"] = proofs
-    core = {k for k, v in current.items() if v[0] in CORE and
-            (stat.S_ISREG(v[-1]) or stat.S_ISLNK(v[-1]))}
     summary = dict(apps=_native.summary(state, source, url), uncovered=uncovered)
-    if repo is not None and "snapshot" in data:
-        common = core & baseline.keys()
-        modified = {k for k in common if cache[k][1] != baseline[k]["digest"]}
-        summary["core"] = dict(added=len(core - baseline.keys()), removed=len(baseline.keys() - core),
-                               modified=len(modified), metadata_only=sum(
-                                   current[k][2:4] != baseline[k]["times"] for k in common - modified))
     for group in ROOTS[3:]:
         local = {k for k, v in current.items() if v[0] == group}
         known = {k for k, v in verified.items() if v["group"] == group and not v["packaged"]}
@@ -312,41 +204,4 @@ def describe(data):
                      f"内容修改 {info['modified']}，本地缺失 {info['removed']}，未核对 {info['unknown']}")
         if info["package_stale"]:
             lines.append("  - 课程包证据不全或已过期：核对源与包，必要时重新打包并逐件回读验证。")
-    if "core" in summary:
-        core = summary["core"]
-        lines.append(f"- restic 历史对照（不计入原生待处理）：相对快照 {data['snapshot'][:8]}："
-                     f"新增 {core['added']}，修改 {core['modified']}，删除 {core['removed']}，"
-                     f"仅元数据变化 {core['metadata_only']}（不计入内容修改）")
     return "\n".join(lines + ["- 仅据本机保存的证据，未实时验证云端或对端，需手动核对。", ""])
-
-
-def create_snapshot(source, repo, *tags):
-    # Use restic's own summary, not a second unpinned lookup of latest.
-    configure_auth()
-    args = ["restic", "--repo", repo, "backup", "--json", "--host", HOST,
-            "--exclude", "backup-record.md", "--tag", "toolkit-backup"]
-    if local_device() == "y7000p":
-        # snapshot.sh has verified ownership; the hostname changed, not the source.
-        args.extend(["--group-by", "paths"])
-    for tag in tags:
-        args.extend(["--tag", tag])
-    ident = None
-    with subprocess.Popen([*args, "--", *CORE], cwd=source, stdout=subprocess.PIPE) as proc:
-        for line in proc.stdout:
-            item = json.loads(line)
-            if item.get("message_type") == "summary":
-                ident = item.get("snapshot_id")
-    if not ident or not re.fullmatch("[a-f0-9]{64}", ident):
-        raise SystemExit("No complete snapshot ID reported by restic")
-    event(state_dir(), "snapshot_failed" if proc.returncode else "snapshot",
-          hostname=HOST, snapshot=ident)
-    if proc.returncode:
-        raise SystemExit(proc.returncode)
-    print(ident)
-
-
-if __name__ == "__main__":
-    import sys
-
-    with locked(state_dir(), "snapshot.lock"):
-        create_snapshot(*sys.argv[1:])

@@ -74,8 +74,7 @@ def roots():
     host = device.local_device()
     source, state = safe(device.SOURCE), safe(device.state_dir())
     require(host == device.HOST and source.is_dir() and not source.is_relative_to(state))
-    repo = Path(os.getenv('BACKUP_REPOSITORY') or device.DATA / 'restic' / host)
-    device.check_paths(source, repo, state)
+    device.check_paths(source, state)
     for path in (source, state):
         require(not any(part in device.HOSTS and part != host for part in path.parts))
     private(state, directory=True)

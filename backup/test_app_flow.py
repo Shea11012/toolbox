@@ -55,20 +55,16 @@ class Flow(unittest.TestCase):
         self.assertEqual(list(self.archive.glob('*/manifest.json')), [])
 
     def test_report_preserved(self):
-        with patch.object(_device, 'SOURCE', self.source), patch.object(_device, 'STATE_ROOT', self.root / 'state'), \
-                patch.object(_device, 'state_dir', return_value=self.root / 'state'), patch.object(record, 'describe', return_value='pending\n'):
-            run = apps.create(['rime'])
-            state = self.root / 'state'
-            record.write_root(self.source, state, {}, body=(f'# 备份记录\n\n- 检查时间：test\n- 本机：{_device.local_device()}（test）\n'
-                                                          '## 核心配置与敏感数据（restic）\n- 快照 ID：test\n## 本地与云端\n'))
-            self.assertIn(run.name, self.report.read_text())
-            record.write_root(self.source, state, {}, result=dict(device=_device.local_device(), checked_at=_device.now(), changes=None))
-            new = apps.create(['scriptcat'])
-            summary = self.report.read_text()
-            for token in ('快照 ID：test', record.APP, record.PENDING, record.MARK, new.name):
-                self.assertEqual(summary.count(token), 1)
-            self.assertNotIn(run.name, summary)
-            self.assertTrue(run.is_dir())
+        run = apps.create(['rime'])
+        self.cli('record.py')
+        self.assertIn(run.name, self.report.read_text())
+        self.cli('watch.py', '--duration', '0.05')
+        new = apps.create(['scriptcat'])
+        summary = self.report.read_text()
+        for token in (record.APP, record.PENDING, record.MARK, new.name):
+            self.assertEqual(summary.count(token), 1)
+        self.assertNotIn(run.name, summary)
+        self.assertTrue(run.is_dir())
 
     @unittest.skipUnless(shutil.which('rclone', path=os.defpath), 'requires rclone alias backend')
     def test_transfer(self):

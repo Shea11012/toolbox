@@ -1,14 +1,14 @@
-# 个人应用备份与历史恢复
+# 个人应用备份与恢复
 
 返回 [toolbox](../README.md) · [Hub 个人备份规范](/home/mxy/workspace-hub/docs/backup.md)（设备分工、权限与验收）。
 
-默认按应用生成本机批次，资源与笔记另走白名单。restic 仅保留历史检查、恢复与明确授权的回退能力。创建、上传、回读与清理均手动运行；仅本地状态监听可选用 systemd 用户服务，无 timer。[容器数据备份与 OpenList 接收挂载](../image-tools/README.md)另见部署说明。
+默认按应用生成本机批次，资源与笔记另走白名单。创建、上传、回读与清理均手动运行；仅本地状态监听可选用 systemd 用户服务，无 timer。[容器数据备份与 OpenList 接收挂载](../image-tools/README.md)另见部署说明。
 
 **只查状态**：只读已有 `backup-record.md` 的授权摘要，分别看各段时间和[三种证据](/home/mxy/workspace-hub/docs/backup.md#三种证据)。`record.py` 与 `watch.py` 默认离线，均会读源并写状态；`compare.py` 默认不写基线，但要跨机读文件。均不属于单纯查看报告。
 
 ## 应用原生备份
 
-日常备份使用 `apps.py`，只选获准项目；restic 快照不再作为日常待备份基线。在 `~/workspace/mxy/toolbox/backup` 运行；须使用本机账号和真实系统主机名，先暂停相关应用的写入。依赖 Linux、Python 3.12+、libzstd、glibc；发布另需 rclone。创建批次不会自动上传、导入、跨机覆盖或删除。
+日常备份使用 `apps.py`，只选获准项目。在 `~/workspace/mxy/toolbox/backup` 运行；须使用本机账号和真实系统主机名，先暂停相关应用的写入。依赖 Linux、Python 3.12+、libzstd、glibc；发布另需 rclone。创建批次不会自动上传、导入、跨机覆盖或删除。
 
 | 选择 | 本次来源 | 产物 |
 | --- | --- | --- |
@@ -17,7 +17,7 @@
 | `scriptcat` | `extensions/ScriptCat/` | `scriptcat.tar.zst`（未加密，上传前核对变量与存储内容） |
 | `keepass` | 仅 `secrets/keepassxc/Passwords.kdbx` | `Passwords.kdbx` 原文件，不解锁 |
 
-**Magpie 长期备份**：每次随机生成独立口令，通过 stdin 交给原生 CLI，并用 age 同时加密给两台电脑。口令密文内绑定批次名与原生文件摘要；创建时做本机解密核对。不设长期口令，不调用 fnox，不变更 restic。现有本机身份 `~/.envs/fnox-age.key`（0600）不得跨机复制；保留独立恢复材料。两台机器都丢失身份且没有可用的独立恢复材料时，归档无法解锁。
+**Magpie 长期备份**：每次随机生成独立口令，通过 stdin 交给原生 CLI，并用 age 同时加密给两台电脑。口令密文内绑定批次名与原生文件摘要；创建时做本机解密核对。不设长期口令，不调用 fnox。现有本机身份 `~/.envs/fnox-age.key`（0600）不得跨机复制；保留独立恢复材料。两台机器都丢失身份且没有可用的独立恢复材料时，归档无法解锁。
 
 首次核实 hc 对端主机身份、账号及相同的 Toolbox 路径后，从 myarch 运行 `python3 -B magpie_pair.py pin-both --to y7000p --apply`，两端仅固定公钥清单 `~/.config/toolbox/magpie-recipients.json`（0600），已有不同值则停止。仅在本机固定用 `pin` 替代 `pin-both`。公钥清单不入仓库；换钥需另行核准并保留旧身份供旧批次恢复。此后本机创建归档不要求对端在线。先确认两端 age 和 Magpie CLI 兼容，升级后复验。
 
@@ -47,7 +47,7 @@ python3 -B app_cloud.py upload "$run" --apply          # 仅适用于无明文�
 python3 -B app_cloud.py readback "$run" --apply
 ```
 
-每次完成本地创建、请求上传和回读分别更新本机 `backup-record.md` 的独立摘要和设备历史。本机待处理以各应用的证据为准，与历史 restic 快照无关。应用包不自动轮换；保留本地批次与创建证据供回读。灾难恢复时可将完整批次下载到独立私有目录，保留批次名，在原设备身份下用 `apps.py verify/restore`；另从可信记录比对清单摘要，勿把同处下载的清单当作来源证明。
+每次完成本地创建、请求上传和回读分别更新本机 `backup-record.md` 的独立摘要和设备历史。本机待处理以各应用的证据为准。应用包不自动轮换；保留本地批次与创建证据供回读。灾难恢复时可将完整批次下载到独立私有目录，保留批次名，在原设备身份下用 `apps.py verify/restore`；另从可信记录比对清单摘要，勿把同处下载的清单当作来源证明。
 
 **应用批次保留**：`python3 -B app_retention.py` 离线预览本机；`--scope cloud` 只依据当前目标的历史回读，不实时列云端、不执行云端删除。Magpie、Rime、ScriptCat 各留最近 2 份；KeePass 留最近 10 份与最近 6 个有记录的 UTC 月份各最新版本的并集。混合批次按并集整批保留，建议 KeePass 单独成批。已发生云端操作的本地原件受保护，避免破坏回读依据。仅从未传输的合格本地批次可在两端独立恢复验证、明确逐批授权后按 `--help` 指定批次和预览 ID 清理。没有自动过期或批量清理。
 
@@ -59,158 +59,36 @@ python3 -B app_cloud.py readback "$run" --apply
 | [`app_cloud.py`](app_cloud.py) | 指定批次发布和回读 |
 | [`magpie_pair.py`](magpie_pair.py) | 公钥固定和另行授权的点对点临时同步 |
 | [`app_retention.py`](app_retention.py) | 应用批次保留预览及受限本地清理 |
-| [`snapshot.sh`](snapshot.sh) | 【历史兼容，非默认】 创建或初始化本地 restic 仓库，快照 `apps/`、`extensions/`、`secrets/` |
-| [`publish.sh`](publish.sh) | 从静默仓库生成 `.tar` 与 `.sha256`，通过 rclone 上传；支持已生成归档重试和 `--dry-run` |
-| [`restore.sh`](restore.sh) | 从本地仓库或已下载的归档恢复到新的空目录 |
-| [`check.sh`](check.sh) | 检查仓库结构与数据块完整性 |
 | [`pack-books.py`](pack-books.py) | 将书籍目录打包为带清单和校验和的 ZIP；不删除源文件 |
 | [`upload.py`](upload.py) | 按白名单预览或复制资源和笔记，支持远端回读抽查 |
 | [`record.py`](record.py) | 在备份根目录生成 `backup-record.md`，默认离线核对应用批次、待备份变更和历史回读证据 |
 | [`compare.py`](compare.py) | 双机比较；保存或迁移基线须显式选择 |
-| [`restic-fnox`](restic-fnox) | 本机 restic 专用取密入口，不直接调用取密 |
-| [`cleanup.sh`](cleanup.sh) | 按保留策略预览或清理本地快照、本地导出和云端旧归档 |
 | [`backup-watch.service`](backup-watch.service) | 可选 Linux 用户服务，只运行离线状态监听 [`watch.py`](watch.py) |
-| [`_common.sh`](_common.sh) | 默认路径、凭据检查、校验和与运行锁的公共函数 |
 
-应用批次之外的 `resources/`（书籍、壁纸、录音）和 `notes/` 不纳入 restic。资源文件另用 `rclone copy` 按需上传，不用 `sync`，也不要在一条任务里与关键配置备份绑在一起。
+`resources/`（书籍、壁纸、录音）和 `notes/` 不纳入应用批次。资源文件另用 `rclone copy` 按需上传，不用 `sync`，也不要在一条任务里与关键配置备份绑在一起。
 
 ## 设备与默认路径
 
-运行时只接受系统 hostname `myarch`、`y7000p`。旧名 `home-laptop` 仅在读取历史快照及归档证据时归属 y7000p，不再允许作为运行身份。y7000p 在仓库归属预检后按相同源路径选择父快照（`--group-by paths`），不重写旧快照或重新初始化。可用 `BACKUP_DEVICE` 断言逻辑设备名，不能用它冒充另一台。下表为 **myarch 原路径**，不迁库、不改归档名。y7000p 的仓库、云端路径末段改为 y7000p，状态根（含自定义 `BACKUP_STATE_DIR`）追加 `/y7000p`，锁、导出、历史和基线随之隔离。两端原明文密码文件均已删除，解锁材料按设备独立保管，不分发。
+运行时只接受系统 hostname `myarch`、`y7000p`。`BACKUP_DEVICE` 只能断言本机身份。备份源与状态目录须分开，不互相嵌套，不用符号链接。
 
 | 项目 | 默认值 | 覆盖方式 |
 | --- | --- | --- |
-| 备份源目录 | `~/Documents/backup` | `BACKUP_SOURCE_ROOT` 或 `snapshot.sh --source DIR` |
-| 本地 restic 仓库 | `~/.local/share/restic/myarch` | `BACKUP_REPOSITORY` 或 `--repo DIR` |
-| 运行状态与导出目录 | `~/.local/state/restic-backup/` | `BACKUP_STATE_DIR` |
-| restic 认证 | 本机 `restic-fnox`（下文说明） | `BACKUP_PASSWORD_FILE` 或 `RESTIC_PASSWORD_FILE` |
-| 云端目标目录 | `alist:/baidu/backup/restic/myarch` | `BACKUP_CLOUD_DIR` 或 `--remote REMOTE:PATH` |
-| 本机 OpenList WebDAV | `http://127.0.0.1:5244/dav` | `RCLONE_CONFIG_ALIST_URL` |
+| 备份源目录 | `~/Documents/backup` | `BACKUP_SOURCE_ROOT`；record.py 和 upload.py 也可用 `--source` |
+| 状态根 | `~/.local/state/personal-backup` | 优先 `BACKUP_STATE_DIR`，否则用 `$XDG_STATE_HOME/personal-backup`；record.py 的 `--state-dir` 优先级最高 |
+| 本机 OpenList WebDAV | myarch 默认 `http://127.0.0.1:5244/dav` | `RCLONE_CONFIG_ALIST_URL`；record.py 可用 `--openlist-url` 指定历史证据的目标，不联网 |
 
-仓库、状态均放在源外，互不嵌套。云端覆盖路径必须以本机设备段结尾，不含其他设备段。仅 myarch 默认使用回环 URL；笔记本访问 alist 必须显式设置 `RCLONE_CONFIG_ALIST_URL`，不改配置；2026-12-27 实测 y7000p 可用 `RCLONE_CONFIG_ALIST_URL=http://myarch:5244/dav`（需 myarch 在线且 OpenList 监听可达）完成上传和回读。共享 resources / notes 的 `upload.py --apply` 和回读只在 myarch 执行；笔记本可离线预览。快照追加、发布和清理前检查仓库全部快照的 hostname，混库、来源不明则停止。恢复可手选仓库或下载包，需另核实来源和对应凭据，结果写入独立目录。
+myarch 直接使用状态根，y7000p **总是**在根下追加 `/y7000p`（包括自定义根）。应用批次、历史、运行锁、扫描缓存、回读证据和比较基线按设备隔离。目录 0700，私有文件 0600。应用操作用 `operation.lock`，待处理和历史分别用 `pending.lock`、`history.lock`，不手动替换锁文件。
 
-## 首次准备
+笔记本访问 alist 必须显式设置 URL，不改配置；2026-12-27 实测 y7000p 可用 `RCLONE_CONFIG_ALIST_URL=http://myarch:5244/dav`（需 myarch 在线且 OpenList 监听可达）完成上传和回读。共享 resources / notes 的发布和回读只在 myarch 执行；笔记本可离线预览。
 
-> 以下 restic 初始化、快照和发布仅为旧流程参考，不作为日常步骤。已有仓库保持原状，不重新初始化、不自动清理。日常操作见[应用原生备份](#应用原生备份)。
+### 一次性迁移状态根（逐机手动）
 
-1. 确认已安装 Python 3.12+、restic、rclone、flock、realpath、tar、sha256sum、cmp。Arch 上示例：`sudo pacman -S --needed restic`。
-2. **仅全新仓库**创建独立密码文件并限制权限；现有设备跳过，切勿给旧仓库生成新密码。**下面的命令只创建新文件；已有文件时不要覆盖。** 密码文件还要单独保存在仓库和本机之外，丢失密码无法恢复快照。
+旧 restic 流程及入口已退役。这里只改本机状态根的名字，不删除仓库、归档、历史、凭据或远端对象，不卸载软件。不要借此重建批次、刷新比较基线或执行清理。使用默认布局时，状态父目录为 `${XDG_STATE_HOME:-$HOME/.local/state}`；自定义根先核实实际配置，不能据默认值猜测。
 
-```bash
-python3 - <<'PY'
-from pathlib import Path
-import os, secrets
-os.umask(0o077)
-p = Path.home() / '.envs/restic-password.txt'
-p.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-with p.open('x') as f:  # 独占创建；已有文件或链接时直接失败
-    f.write(secrets.token_urlsafe(48) + '\n')
-PY
-```
-
-**restic 认证顺序**（Shell 入口、record.py 和保留检查共用）：
-
-- record.py 的显式 `--password-file` 优先；否则沿用非空 RESTIC_PASSWORD、RESTIC_PASSWORD_FILE 或 RESTIC_PASSWORD_COMMAND（只设一种），再选 BACKUP_PASSWORD_FILE。显式密码文件须为可读普通文件，组和其他用户无权限，建议 0600。
-- 都未指定时，若本机存在 `$HOME/.config/fnox/restic-<逻辑设备>/fnox.toml`（myarch 或 y7000p），自动将本模块同目录 restic-fnox 的绝对路径交给 RESTIC_PASSWORD_COMMAND。该可执行文件随模块提供，正常取密仅供 restic 调用；脚本建议 0700；设备配置目录须本人所有、组和其他用户无权限（建议 0700），配置与身份均须本人所有、单硬链接、非空普通文件、权限恰为 0600，勿将凭据放入项目、参数、日志或同步范围。成功仅向 stdout 返回密码，失败非零退出，不要手工打印测试。
-- 配置存在而脚本缺失、不可执行或解密失败时停止，不自动换用旧文件。仅无本机配置时兼容旧路径 `~/.envs/restic-password.txt`，两端均已无此文件；紧急恢复须自行提供安全副本，在受信环境单次显式指定 RESTIC_PASSWORD_FILE，先清除冲突的其他 RESTIC_PASSWORD* 变量。切换只是取密方式变化，不生成或更改仓库密码，保留离线恢复材料。
-
-3. 仅新仓库初始化并创建第一份快照。已手动 `restic init` 的本机空库直接运行 `./snapshot.sh`（不加 `--init`）；只有首快照预检允许空列表，发布和清理要求已有本机快照。全新仓库示例：
-
-```bash
-cd ~/workspace/mxy/toolbox/backup
-./snapshot.sh --init
-./check.sh
-```
-
-`--init` 只用于全新仓库，仓库已存在时会报错。仅在明确要求回退旧方案时才手动创建增量快照：
-
-```bash
-./snapshot.sh
-./snapshot.sh --tag before-upgrade
-```
-
-快照只包含 `apps/`、`extensions/`、`secrets/`，不包含资源目录。脚本不会自动 `forget`、`prune` 或删除任何版本。
-
-## 上传到百度云端
-
-> 仅用于旧 restic 归档。新应用批次使用 `app_cloud.py`。
-
-先生成归档并校验，不联网，但会访问仓库、写锁和本地导出。后续无参数发布会另建新包，复用这份用 `--archive`：
-
-```bash
-./publish.sh --dry-run
-```
-
-myarch 的预览结果在 `~/.local/state/restic-backup/exports/`，归档包含 restic 加密仓库、排除临时的 `locks/`，旁边有 `.sha256`。确认需要上传时再手动执行：
-
-```bash
-./publish.sh
-```
-
-上传使用 `rclone copyto --immutable`，目标文件名带 UTC 时间和随机后缀；不删除远端任何文件或旧版本。若上传请求失败，本地归档和校验文件会保留，按脚本输出的 `--archive` 命令重试：
-
-```bash
-./publish.sh --archive "$HOME/.local/state/restic-backup/exports/实际文件.tar"
-```
-
-通过 OpenList 转存百度时，请求成功可能早于后台完成。**必须下载回来并通过校验和恢复测试后，才确认远端副本可用；不要立即删除本地归档或旧版本。**
-
-重试也要有密码和临时解包空间：同时核对设备前缀、校验文件和包内快照来源。转存结束后，单独回读（只给归档名，不给路径；同样支持 `--remote`）：
-
-```bash
-./publish.sh --verify "$archive_name"
-```
-
-下载归档对并核对 SHA256、检查包内仓库全部数据、实际恢复最新快照到私有临时目录并校验范围。预留含明文恢复的临时空间。不是上传命令，不会删除远端数据。
-
-## 恢复
-
-> 本节针对历史 restic 数据。新应用批次使用 `apps.py restore`。
-
-选择源、仓库和状态目录之外的私有新目录或空目录。`--dry-run` 也可能建目录、解包和取密。`restore.sh` 不自动执行 `restore --verify`，恢复后另行核验；应用导入另授权。
-
-从本地仓库恢复最新完整快照：
-
-```bash
-./restore.sh --target "$HOME/Documents/restic-restore"
-```
-
-只恢复部分目录：
-
-```bash
-./restore.sh --target "$HOME/Documents/restic-restore" \
-  --include apps --include secrets
-```
-
-恢复指定快照（用 `restic snapshots` 查看 ID）：
-
-```bash
-./restore.sh --target "$HOME/Documents/restic-restore-new" --snapshot 快照ID
-```
-
-从云端归档恢复，先下载 `.tar` 和同名 `.tar.sha256` 到新目录，再执行：
-
-```bash
-verify_dir=$(mktemp -d "$HOME/Documents/restic-from-cloud.XXXXXXXX")
-base='myarch-实际时间-实际后缀.tar'
-RCLONE_CONFIG_ALIST_URL=http://127.0.0.1:5244/dav \
-  rclone copyto --immutable "alist:/baidu/backup/restic/myarch/$base" "$verify_dir/$base"
-RCLONE_CONFIG_ALIST_URL=http://127.0.0.1:5244/dav \
-  rclone copyto --immutable "alist:/baidu/backup/restic/myarch/$base.sha256" "$verify_dir/$base.sha256"
-./restore.sh --archive "$verify_dir/$base" --target "$verify_dir/restored"
-```
-
-`--archive` 会先验证相邻 `.sha256`，再解包到临时仓库并恢复；需要和创建该快照时相同的 restic 密码。恢复结果放在独立位置，按授权核对关键文件。
-
-## 完整性检查
-
-```bash
-./check.sh                 # 仓库结构、索引和快照一致性
-./check.sh --subset 10%    # 抽查部分数据块
-./check.sh --read-data     # 读取全部数据块，耗时更长
-```
-
-检查失败时保留仓库和归档，不要运行 `prune`、`unlock` 或覆盖旧快照；先排查原因并保留可用副本。
+1. 分别确认主机、账号和授权，停止用户监听服务、前台监听及所有状态读写，确认无并发操作。记录原服务状态和版本。不要在旧进程仍可写入时切换代码或目录。
+2. 核实旧根 `restic-backup` 是本人持有的私有目录，不是链接；目标 `personal-backup` 必须完全不存在（包括悬空链接），且同一文件系统。核对设备子目录、权限、批次、历史、回读清单、两种比较基线和监听证据，保留迁移前的私有清单与摘要。缺失、冲突或权限异常立即停，不猜测、不合并。
+3. 在同一父目录下将**整个旧根**原子改名为 `personal-backup`，禁止覆盖、复制后删除或建立兼容链接。笔记本连同内部 `y7000p/` 一起移动。先确认旧名消失、新目录身份和内容、属主及权限与迁移前一致。仅状态路径改变，源和目标标识、批次名与比较键不变，不需要 `--migrate-baselines-from`。旧根仍存在时，即使已有新根，状态入口也会拒绝运行。
+4. 更新代码和已安装的用户单元（见[本地状态监听](#本地状态监听linux)），核对 `StateDirectory=personal-backup`，重新加载并恢复原先启用的监听。核实运行状态、锁和首次扫描，确认根报告仅显示原生批次、资源和笔记及监听摘要，旧名没有重建。按原授权复核前后证据和双端比较；检查失败先停写并保留现场，不以新基线掩盖差异。
 
 ## 多文件课程打包
 
@@ -239,13 +117,13 @@ cd ~/workspace/mxy/toolbox/backup
 ./upload.py notes --verify 'notes/实际相对文件名.md'
 ```
 
-- 源根使用 `BACKUP_SOURCE_ROOT` 或 `--source`。只遍历 `resources/books`（单本 PDF/EPUB/MOBI/AZW/AZW3/DJVU/TXT）、`resources/pictures`（常见图片与动态壁纸）、`resources/audios`（仅 `.age` 加密包） 和 `notes`，保留相对路径。根记录、快照目录、隐藏项、链接、常见密钥和冷归档不在上传清单。不要在这些目录混放凭据。
+- 源根使用 `BACKUP_SOURCE_ROOT` 或 `--source`。只遍历 `resources/books`（单本 PDF/EPUB/MOBI/AZW/AZW3/DJVU/TXT）、`resources/pictures`（常见图片与动态壁纸）、`resources/audios`（仅 `.age` 加密包） 和 `notes`，保留相对路径。根记录、应用目录、隐藏项、链接、常见密钥和冷归档不在上传清单。不要在这些目录混放凭据。
 - 名含“课程”或名为 courses 的分类下一级目录，以及在打包目录有同路径 ZIP 或伴随文件的目录，均按课程处理。其他课程显式重复指定 `--course 相对书籍目录`。包目录可用 `--archives` 指定，与打包的 `--output` 一致；不整目录上传。每次先对源文件重算清单，核对 ZIP 成员及内容、内外清单、SHA256，再用三件套代替原目录。缺件、内容过期或有排除项时本次计划拒传，先核实再重新打包。
 - 上传请求完成后等待 OpenList 转存，`--verify` 只接受当前清单中相对目标根的单文件，从远端 `copyto` 到全新临时目录，比对本地 SHA256；课程覆盖必须像上例逐一回读三件，再按[备份记录](#备份记录)核实源路径覆盖。抽查不等于全量核验。只有实际回读 SHA256 一致的条目才进入设备、源和目标隔离的 `verified-*.json`；重验前使该项旧证据失效，失败不补回。上传请求不建立基线。执行 `./record.py` 或下次监听扫描后更新待处理段。
 
 ## 备份记录
 
-只问状态时读已有的 `~/Documents/backup/backup-record.md`，不运行刷新命令。获准刷新时运行 `python3 -B record.py`：默认离线读源、设备历史和本地批次，写入本地记录和待处理状态。监听和手动刷新不调用 Magpie、不读取 age 身份、不联网、不开 restic。报告中的检查、归档、回读和监听时间分别看，不以文件时间替代。
+只问状态时读已有的 `~/Documents/backup/backup-record.md`，不运行刷新命令。获准刷新时运行 `python3 -B record.py`：离线读源、设备历史和本地批次，写入本地记录和待处理状态。监听和手动刷新不调用 Magpie、不读取 age 身份、不联网。报告中的检查、归档、回读和监听时间分别看，不以文件时间替代。
 
 - **本机待处理**：Rime、ScriptCat、KeePass 分别对比本机同源最近一次创建批次的实际归档内容。新增、修改、删除均表示待处理；没有批次、最新批次不完整、清单损坏或源不可读须另查，不能以旧批次抵消。范围外的核心文件需单独确认，不自动扩大上传范围。
 - **Magpie**：仅核对上次原生导出及其配套密文的完整性，不能据此宣称运行配置没有变化。要收录当前配置须重新主动导出。动态模型列表不是恢复验收条件，不自动联网刷新。
@@ -256,7 +134,7 @@ cd ~/workspace/mxy/toolbox/backup
 
 报告以 0600 原子替换，根报告、设备历史和本地状态均不上传。监听摘要只比较两次扫描的元数据，双端同步另查共同基线。历史中的 watch 行超过滚动阈值后可按原规则缩减，应用创建和回读证据需保留。
 
-**仅历史 restic**：旧报告保留为历史参考，不计入日常待处理。显式 `--legacy-restic`、`--repo`、`--password-file`、`--cloud` 等参数会访问旧仓库，其中 `--cloud` 还会查询云端，须另获授权。不要用它刷新日常应用状态。
+首次刷新会识别同机旧版工具报告（包括 60b7c31 标注的历史段），保留最近应用操作和监听摘要，重算待处理，移除旧快照统计与旧云端盘点。含旧字段的 `pending.json` 和含旧历史信息的报告先按内容摘要另存到设备状态目录 `historical-*-pending.json`、`historical-*-backup-record.md`，不作当前基线。设备历史与原有回读清单继续保留。异机、格式异常或不安全的报告不覆盖；监听跳过该报告，手动刷新报错，先人工核对。
 
 ## 双端只读比较
 
@@ -269,7 +147,7 @@ python3 -B compare.py --save-baseline    # 明确确认后才写本机基线
 
 按相对路径和内容 SHA256 比较普通单链接文件；只交换摘要，不复制或删除。范围为 apps、extensions、resources、notes；排除 books、根记录、链接、临时项、常见密钥路径及 Rime 独立目录（rime、fcitx5-rime）。不要在共享树混放改名的私钥。默认不读 secrets；经授权两条命令均可加 `--keepass`，仅额外比较固定加密库，使用独立基线。摘要也属私有状态。
 
-基线由本机、对端设备、解析后的本机源路径和比较范围（默认或加 KeePass）确定。`--peer-dir` 只定位对端脚本，不再改变基线。升级时先迁移再比较，切勿用 `--save-baseline` 代替迁移。旧格式不记录对端数据根，须人工确认仍比较原数据源。
+基线由本机、对端设备、解析后的本机源路径和比较范围（默认或加 KeePass）确定。`--peer-dir` 只定位对端脚本，不再改变基线。仅从按脚本路径命名基线的旧版本升级时，才需先迁移再比较。单独改名状态根不执行以下迁移。切勿用 `--save-baseline` 代替迁移。旧格式不记录对端数据根，须人工确认仍比较原数据源。
 
 在 myarch 本机沿用原源与状态环境，暂停并发基线写入，在本模块目录执行：
 
@@ -294,7 +172,7 @@ python3 -B watch.py --debounce 1 --max-wait 5 --duration 15  # 秒；到期不�
 python3 -B test_backup.py Backup.test_watch Backup.test_overflow -v  # 临时目录，约 2 秒
 ```
 
-通过 libc inotify 递归监听 apps、extensions、secrets、resources（含 books）和 notes。myarch 另监听已有的默认课程归档树和状态目录内 verified 清单的替换，不把这些对象计入源变化；启动后首次创建归档根时应手动刷新或等下一次源变动。启动与队列溢出重扫，目录变动重建监听；忽略根记录、常见临时写及链接目标。静默 120 秒或本批首个有效事件后 600 秒（--max-wait）即触发扫描，以先到为准；等待使用 select，不轮询。监听摘要仍只表示相对上次扫描的元数据变化；另读本地保存的基线和需核对的源文件，更新 pending.json 和待处理段。应用判定见[备份记录](#备份记录)。缺证据时显示未知或未覆盖，不启动 restic。向设备状态目录写 `watch-*.json`、`watch-report.json` 和历史，并在终端输出摘要；仅当根记录为本工具生成的本机报告时，在共享状态锁和目录锁下原子更新待处理段和末尾监听摘要，不创建报告或更新快照、云端证据。record.py 重建时合入同源最新摘要；非工具文件请先自行移开。短测：`python3 -B test_backup.py Backup.test_first_watch Backup.test_watch -v`。监听不调用取密入口、hc/restic/rclone，不联网、不安装服务；扫描可读取 secrets 下的源文件计算摘要，须有相应授权。未达防抖时间的变更在下次启动重扫；监视额度不足时报错退出。最长等待不含锁等待和扫描耗时。默认前台手动运行。只需离线刷新一次可用 `python3 -B watch.py --duration 0.1`（会写本地状态与已存在的工具根报告）。
+通过 libc inotify 递归监听 apps、extensions、secrets、resources（含 books）和 notes。myarch 另监听已有的默认课程归档树和状态目录内 verified 清单的替换，不把这些对象计入源变化；启动后首次创建归档根时应手动刷新或等下一次源变动。启动与队列溢出重扫，目录变动重建监听；忽略根记录、常见临时写及链接目标。静默 120 秒或本批首个有效事件后 600 秒（--max-wait）即触发扫描，以先到为准；等待使用 select，不轮询。监听摘要仍只表示相对上次扫描的元数据变化；另读本地保存的基线和需核对的源文件，更新 pending.json 和待处理段。应用判定见[备份记录](#备份记录)。缺证据时显示未知或未覆盖，不回退到旧证据。向设备状态目录写 `watch-*.json`、`watch-report.json` 和历史，并在终端输出摘要；仅当根记录为本工具生成的本机报告时，在共享状态锁和目录锁下原子更新检查时间、待处理段和末尾监听摘要，不创建报告或更新云端证据。record.py 重建时合入同源最新摘要；非工具文件请先自行移开。短测：`python3 -B test_backup.py Backup.test_first_watch Backup.test_watch -v`。监听不调用取密入口、hc/rclone，不联网、不安装服务；扫描可读取 secrets 下的源文件计算摘要，须有相应授权。未达防抖时间的变更在下次启动重扫；监视额度不足时报错退出。最长等待不含锁等待和扫描耗时。默认前台手动运行。只需离线刷新一次可用 `python3 -B watch.py --duration 0.1`（会写本地状态与已存在的工具根报告）。
 
 可选用户服务（仅默认目录布局，单实例，不与前台监听并行）：在模块目录运行 `systemd-analyze --user verify ./backup-watch.service` 做静态校验。确认用户服务支持文件系统隔离与 seccomp 后，由操作者自行安装启用：
 
@@ -307,34 +185,7 @@ systemctl --user status backup-watch.service
 
 不配置 timer，不启动备份，不调用取密程序；禁用网络系统调用。源根须允许创建临时文件和 rename，不能只给单个报告文件写权限。服务只更新已有且识别为本机的根报告；未创建时仍写设备状态。
 
-隔离验收：`python3 -B test_backup.py Backup.test_pending Backup.test_max_wait Backup.test_history Backup.test_fnox Backup.test_upload -v`，完整回归 `python3 -B test_backup.py -v`。使用临时 HOME、临时 restic、本地 rclone alias 和模拟配置，不需要真实 fnox 或远端。
-
-### 设备本地的 fnox 初始化与恢复
-
-两台 Arch Linux 均由 mise 按 `fnox@latest` 管理，不固定版本。当前两端已完成迁移、删除原明文密码，不要再次初始化。仅首次迁移且已授权时，在本机确保 age、restic 和 mise 可用、原密码文件由本人持有且权限 0600，并执行 `./restic-fnox --setup`。它不会更改仓库密码或覆盖已有配置；在本机生成或复用独立的 `~/.envs/fnox-age.key`，通过标准输入在本机加密，核对一致后才启用。配置与身份文件均为 0600。禁止全局注入、跨机复制私钥或直接运行取密命令。默认只允许系统 restic 子进程调用此入口（防误操作，不是同 UID 安全隔离）。
-
-新迁移在独立验证前保留原文件，脚本不自动移除。日常无显式覆盖时 `./check.sh --read-data` 只验证本机解锁和数据块。`restic-fnox` 固定读取当前用户的设备身份，不能用这次成功证明 KeePass 可恢复。
-
-**独立演练（本人逐机操作）**：按[恢复依赖](/home/mxy/workspace-hub/docs/backup.md#独立恢复与清理)先确认主库能独立解锁。本人在密码管理器的图形界面选择本机对应条目的身份附件，不打开预览。优先在本机私有内存目录（0700，非同步目录）另存为新文件，绝不覆盖现用身份；用本地静默二进制比较（如 `cmp -s`，退出 0 相同、1 不同、其他为错误），只记结论。缺件、不符或无安全交互条件即停。
-
-独立验证原密码时，在无凭据变量、无密码命令的私密本地终端直接用系统 restic，显式指定该机仓库，仅在隐藏提示输入由主库独立取得的原密码。用 `restic --no-cache --repo 本机仓库 restore 快照ID --include 已知非敏感文件路径 --target 私有空目录 --verify`，确认该文件确实恢复并核对内容。仅验证所选范围；不证明附件已独立解密 fnox。若要验证附件链，须在不能访问现用身份的隔离环境中，仅用附件和匹配的设备密文完成同样的恢复。不要把密码、附件或输出发给 Agent。
-
-## 保留策略
-
-> 下述策略仅描述历史 restic 工具。切换后不运行原清理流程；历史数据不会随时间自动消失。应用批次另见[应用原生备份](#应用原生备份)。
-
-[`cleanup.sh`](cleanup.sh) 默认只预览，不删除；仍会取密、加锁并在指定 `--cloud` 时访问远端。执行 `--apply` 前须满足[独立恢复与清理](/home/mxy/workspace-hub/docs/backup.md#独立恢复与清理)并取得明确删除授权，脚本不会检查 KeePass 恢复条件：
-
-```bash
-./cleanup.sh --cloud              # 预览本地快照、本地导出和云端归档会怎样清理
-./cleanup.sh --cloud --apply      # 仅在上述条件满足且复核预览后执行
-```
-
-默认 `--keep-last 10 --keep-monthly 6`，由 restic forget 按默认 `host,paths` 分组取最近 10 份和 6 个月度保留集的并集，非固定 16 份。历史主机名可能另成组，别与快照选父的 `--group-by paths` 混淆；`--keep-exports 2 --keep-cloud 2` 各保留最新两对。只认本层 `<设备>-YYYYMMDDTHHMMSSZ-八位英数字.tar` 和同名 `.tar.sha256`。默认或 `--dry-run` 只列计划；不加 `--cloud` 不查、不清云端。
-
-`--apply` 先列全所有选中位置，检查本地仓库，对每个保留对核对文件名与 SHA256、解包、`restic check --read-data`、实际 `restore --verify` 到临时目录并检查恢复范围。云端两件均重新下载。待删对也逐一下载（云端）、校验和解包查来源，带宽和耗时按全部归档估计。各端最新归档的最新快照必须等于本地最新快照。缺对、数量不足、列举失败、校验或恢复失败、复查清单变化均在 `forget --prune` 和删除前停止。预留足够私密临时空间（含明文恢复，必要时设置 `TMPDIR`）。删除并非跨端事务，执行中断后先重新盘点，不盲目重试。
-
-快照、检查、本地恢复、发布（含上传）、清理共用设备状态目录中的 `operation.lock`；不要并行直接运行 restic、手工操作归档或修改远端。运行 `python3 -B test_backup.py -v` 可用临时 HOME、仓库和本地 rclone alias 做隔离回归。
+隔离回归：在此目录执行 `python3 -B -m unittest discover -v`。使用临时 HOME、合成批次、临时 age 密钥、本地 rclone alias 和模拟 hc、Magpie，不需要真实凭据、远端或运行中的服务。
 
 ## hc 单文件密码库分发
 

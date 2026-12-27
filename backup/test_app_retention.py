@@ -30,7 +30,7 @@ class Retention(unittest.TestCase):
             'RCLONE_CONFIG_ALIST_URL': 'http://127.0.0.1:1/dav',
         }, clear=True))
         self.enterContext(patch.multiple(device, DEVICE='myarch', HOST='myarch', SOURCE=self.source,
-                                         DATA=self.root / 'data', STATE_ROOT=self.state))
+                                         STATE_ROOT=self.state))
         self.enterContext(patch.object(device, 'state_dir', return_value=self.state))
         self.enterContext(patch.object(_app_record, 'write_root'))
         self.enterContext(patch('subprocess.Popen', side_effect=AssertionError('external command')))

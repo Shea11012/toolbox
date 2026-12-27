@@ -1,5 +1,6 @@
 [Unit]
 Description=Offline backup status monitor (inotify)
+AssertPathExists=!%S/restic-backup
 
 [Service]
 Type=exec
@@ -11,7 +12,7 @@ NoNewPrivileges=yes
 SystemCallFilter=~@network-io
 SystemCallErrorNumber=EPERM
 ProtectSystem=strict
-StateDirectory=restic-backup
+StateDirectory=personal-backup
 StateDirectoryMode=0700
 # write_root creates a sibling temporary file and atomically renames it.
 ReadWritePaths=%h/Documents/backup

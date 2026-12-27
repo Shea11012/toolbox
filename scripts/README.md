@@ -9,7 +9,7 @@
 | `rclone.sh` | Linux 下挂载 OpenList | 配置 rclone 的 `alist:` 远程，创建 `~/rclone/alist` 目录后运行；脚本检查本机 5244 端口并在前台挂载 |
 | `rclone.ps1` | Windows 下挂载 alist | 配置 `alist:` 远程后运行，挂载为 `Z:`，缓存放在 `D:\alist-cache` |
 
-挂载路径和远程名称目前在脚本中配置，使用前按本机环境调整。Windows restic 配置可能依赖 `Z:` 挂载，修改时需同步核对。
+挂载路径和远程名称目前在脚本中配置，使用前按本机环境调整。修改 Windows 盘符前，先核对依赖 `Z:` 挂载的程序。
 
 ## 安装工具
 

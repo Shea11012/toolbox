@@ -1,4 +1,4 @@
-"""Foreground Linux inotify monitor. Offline; no restic, cloud or peer calls."""
+"""Foreground Linux inotify monitor. Offline; no cloud or peer calls."""
 
 import argparse
 import ctypes
@@ -13,7 +13,7 @@ from collections import Counter
 from pathlib import Path
 
 from _device import atomic, event, local_device, locked, now, scope
-from _pending import ARCHIVES, SUFFIXES, refresh, repository
+from _pending import ARCHIVES, SUFFIXES, refresh
 from record import write_root
 from _scan import ROOTS, ignored, paths, scan
 
@@ -37,9 +37,8 @@ def report(source, state, current, previous, reason, data):
     print(json.dumps(result), flush=True)
 
 
-def monitor(source, state, debounce, duration, max_wait=600, legacy_restic=False):
+def monitor(source, state, debounce, duration, max_wait=600):
     cache = state / ("watch-" + scope(str(source))[:16] + ".json")
-    repo = repository() if legacy_restic else None
     end = time.monotonic() + duration if duration else math.inf
     pending = deadline = math.inf
     retries = 0
@@ -73,7 +72,7 @@ def monitor(source, state, debounce, duration, max_wait=600, legacy_restic=False
                         if cache.is_symlink():
                             raise ValueError("Unsafe watch cache")
                         previous = json.loads(cache.read_bytes()) if cache.exists() else None
-                        current, data = refresh(state, source, repo, watch=add)
+                        current, data = refresh(state, source, watch=add)
                         report(source, state, current, previous, reason, data)
                         atomic(cache, json.dumps(current))
                     pending = deadline = math.inf
@@ -137,11 +136,10 @@ def main():
     parser.add_argument("--debounce", type=float, default=120, help="quiet period in seconds")
     parser.add_argument("--max-wait", type=float, default=600, help="maximum batch delay in seconds")
     parser.add_argument("--duration", type=float, default=0, help="seconds, 0 until interrupted")
-    parser.add_argument("--legacy-restic", action="store_true", help="Also compare cached historical snapshot offline")
     args = parser.parse_args()
     if not (0 < args.debounce < math.inf and 0 < args.max_wait < math.inf and 0 <= args.duration < math.inf):
         parser.error("Invalid duration or debounce")
-    monitor(*paths(), args.debounce, args.duration, args.max_wait, args.legacy_restic)
+    monitor(*paths(), args.debounce, args.duration, args.max_wait)
 
 
 if __name__ == "__main__":

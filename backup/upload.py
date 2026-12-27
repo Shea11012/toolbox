@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 
 from _device import check_paths, local_device, openlist, state_dir
-from _pending import REMOTE, repository, verification
+from _pending import REMOTE, verification
 from _books import build_manifest, fail, sha256_file, verify_archive
 
 BOOKS = Path("resources/books")
@@ -142,7 +142,7 @@ def main():
     os.environ["RCLONE_CONFIG_ALIST_URL"] = openlist()
     if args.verify:
         state = state_dir()
-        check_paths(source, repository(), state)
+        check_paths(source, state)
         if args.verify not in files:
             fail("Not in upload plan")
         verification(state, source, args.verify, None)

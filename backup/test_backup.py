@@ -1,4 +1,4 @@
-"""Local-only integration tests: ephemeral HOME, restic repo and rclone alias."""
+"""Local-only integration tests: ephemeral HOME and rclone alias."""
 
 import hashlib
 import json
@@ -12,27 +12,23 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
-import retention
-
 HERE = Path(__file__).resolve().parent
 
 
 class Backup(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory(dir=HERE)
+        temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
         (root / "sitecustomize.py").write_text(
             "import os, socket\nsocket.gethostname = lambda: os.environ['FIXTURE_HOST']\n")
         self.source = root / "Documents/backup"
-        self.exports = root / "state/exports"
+        self.state = root / "state"
         self.cloud = root / "remote/baidu/backup"
-        self.repo = root / "repo"
         self.env = {
             "PYTHONPATH": str(root), "FIXTURE_HOST": "myarch",
             "PATH": os.defpath, "HOME": str(root), "TMPDIR": str(root), "PYTHONDONTWRITEBYTECODE": "1",
             "BACKUP_SOURCE_ROOT": str(self.source), "BACKUP_STATE_DIR": str(root / "state"),
-            "BACKUP_REPOSITORY": str(self.repo), "RESTIC_PASSWORD": "fixture-only",
             "RCLONE_CONFIG": os.devnull, "RCLONE_CONFIG_ALIST_TYPE": "alias",
             "RCLONE_CONFIG_ALIST_REMOTE": str(root / "remote"),
         }
@@ -47,78 +43,26 @@ class Backup(unittest.TestCase):
         return result.stdout
 
     def test_device_and_evidence(self):
-        self.env.pop("BACKUP_REPOSITORY")
-        root = Path(self.env["HOME"])
-        self.env.pop("RESTIC_PASSWORD")
-        password = root / ".envs/restic-password.txt"
-        password.parent.mkdir()
-        password.write_text("fixture-only")
-        password.chmod(0o600)
-        self.cmd("./snapshot.sh", "--init")
-        self.cmd("./publish.sh", "--dry-run")
-        archive, = self.exports.glob("myarch-*.tar")
-        # Simulated devices share a fixture tree, not their root reports.
-        (self.source / "backup-record.md").unlink()
-        self.env["FIXTURE_HOST"] = "y7000p"
-        self.cmd("./snapshot.sh", "--init")
-        self.assertTrue((root / ".local/share/restic/y7000p/config").exists())
-        self.cmd("./publish.sh", "--dry-run")
-        laptop, = (root / "state/y7000p/exports").glob("y7000p-*.tar")
-        self.cmd("./upload.py", "notes", "--apply", fail=True)
-        self.cmd("./upload.py", "resources", "--apply", fail=True)
-        self.cmd("./publish.sh", fail=True)
-        self.cmd("./record.py", "--cloud", fail=True)
-        self.env["RCLONE_CONFIG_ALIST_URL"] = "https://fixture.invalid/dav"
-        self.cmd("./publish.sh", "--archive", archive, fail=True)
-        self.cmd("./publish.sh", "--remote", "alist:/baidu/backup/restic/myarch", fail=True)
-        self.assertFalse(self.cloud.exists())
-        renamed = root / laptop.name
-        shutil.copyfile(archive, renamed)
-        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-        (root / (renamed.name + ".sha256")).write_text(f"{digest}  {renamed.name}\n")
-        self.cmd("./publish.sh", "--archive", renamed, fail=True)
-        self.assertFalse(self.cloud.exists())
-        self.cmd("./publish.sh", "--archive", laptop)
-        remote = self.cloud / "restic/y7000p" / laptop.name
-        self.assertTrue(remote.is_file())
-        self.cmd("./record.py", "--cloud")
-        record = self.source / "backup-record.md"
-        text = record.read_text()
-        for token in ("检查时间", "本机：y7000p", "hostname）：y7000p", "变更来源：未知",
-                      "上传请求：已完成", "回读恢复验证：未验证"):
-            self.assertIn(token, text)
-        remote.write_bytes(b"corrupt")
-        self.cmd("./publish.sh", "--verify", laptop.name, fail=True)
-        self.assertIn("未验证", record.read_text())
-        shutil.copyfile(laptop, remote)
-        self.cmd("./publish.sh", "--verify", laptop.name)
-        self.assertIn("回读恢复验证：已通过", record.read_text())
-        remote.write_bytes(b"corrupt again")
-        self.cmd("./publish.sh", "--verify", laptop.name, fail=True)
-        self.assertIn("未验证", record.read_text())
-        for filename in ("state/history-myarch.jsonl", "state/y7000p/history-y7000p.jsonl"):
-            path = root / filename
+        for host in ("myarch", "y7000p"):
+            self.env["FIXTURE_HOST"] = host
+            self.offline()
+            self.assertFalse((self.source / "backup-record.md").exists())
+            state = self.state if host == "myarch" else self.state / host
+            path = state / f"history-{host}.jsonl"
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
             self.assertNotIn("private", path.read_text())
-            self.assertNotIn(str(root), path.read_text())
-            self.assertEqual({e["device"] for e in map(json.loads, path.read_text().splitlines())},
-                             {path.stem.removeprefix("history-")})
-        self.env["BACKUP_CLOUD_DIR"] = "alist:/baidu/backup/restic/myarch"
-        self.cmd("./cleanup.sh", "--cloud", "--apply", fail=True)
-        self.env.pop("BACKUP_CLOUD_DIR")
-        foreign = root / "other"
-        shutil.copytree(root / ".local/share/restic/myarch", foreign)
-        self.env["BACKUP_REPOSITORY"] = str(foreign)
-        self.cmd("./record.py", "--legacy-restic")
-        self.assertIn("hostname）：myarch", record.read_text())
-        self.cmd("./publish.sh", "--dry-run", fail=True)
-        self.cmd("./cleanup.sh", fail=True)
-        self.cmd("./snapshot.sh", fail=True)
-        self.env["FIXTURE_HOST"] = "unknown"
-        self.env["BACKUP_DEVICE"] = "myarch"
-        self.cmd("./publish.sh", "--archive", archive, fail=True)
-        self.cmd("./cleanup.sh", "--apply", fail=True)
-        self.cmd("./upload.py", "--apply", fail=True)
+            self.assertNotIn(str(self.source.parent), path.read_text())
+            self.assertEqual({e["device"] for e in map(json.loads, path.read_text().splitlines())}, {host})
+        self.cmd("./upload.py", "notes")
+        self.cmd("./upload.py", "notes", "--apply", fail=True)
+        self.cmd("./upload.py", "resources", "--apply", fail=True)
+        self.cmd("./upload.py", "notes", "--verify", "notes/n.md", fail=True)
+        self.assertFalse(self.cloud.exists())
+        for host in ("unknown", "home-laptop", "myarch"):
+            with patch.dict(self.env, FIXTURE_HOST=host, BACKUP_DEVICE="y7000p"):
+                self.cmd("./record.py", fail=True)
+                self.cmd("python3", "watch.py", "--duration", "0.01", fail=True)
+                self.cmd("./upload.py", "--apply", fail=True)
 
     def test_migration(self):
         root = Path(self.env["HOME"])
@@ -160,6 +104,14 @@ class Backup(unittest.TestCase):
         with patch.dict(self.env, BACKUP_SOURCE_ROOT=str(other)):
             self.assertTrue(json.loads(self.cmd(*args))["first"])
         self.assertEqual(before, {p: p.stat().st_mtime_ns for p in state.iterdir()})
+        new = root / '.local/state/personal-backup'
+        new.parent.mkdir(parents=True)
+        state.rename(new)
+        with patch.dict(self.env):
+            del self.env['BACKUP_STATE_DIR']
+            for flags in ([], ['--keepass']):
+                self.assertFalse(json.loads(self.cmd(*args, *flags))['first'])
+        new.rename(state)
         conflict, = [p for p, v in copies.items() if json.loads(v)["keepass"]]
         conflict.write_bytes(copies[conflict].replace(b"2026", b"2025"))
         self.cmd(*migrate, fail=True)
@@ -176,7 +128,7 @@ class Backup(unittest.TestCase):
                         'exec "$@"\n')
         fake.chmod(0o700)
         self.env["PATH"] = str(root) + ":" + os.defpath
-        for name in ("apps/Rime/sync/own", "apps/id_ed25519", "notes/p.key", "resources/books/book",
+        for name in ("apps/Rime/sync/own", "apps/id_ed25519", "notes/p.key", "notes/restic-password.txt", "resources/books/book",
                      "secrets/key", "secrets/keepassxc/Passwords.kdbx", "backup-record.md"):
             path = other / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -207,7 +159,7 @@ class Backup(unittest.TestCase):
     def test_overflow(self):
         import watch
 
-        state = self.exports.parent
+        state = self.state
         count = 0
 
         def ready(*args):
@@ -229,15 +181,10 @@ class Backup(unittest.TestCase):
 
     def test_first_watch(self):
         self.env["FIXTURE_HOST"] = "y7000p"
-        self.env.pop("BACKUP_REPOSITORY")
-        repo = Path(self.env["HOME"]) / ".local/share/restic/y7000p"
-        repo.parent.mkdir(parents=True, exist_ok=True)
-        self.cmd("restic", "-r", repo, "init")
-        self.cmd("python3", "retention.py", "owner", repo, fail=True)
-        self.cmd("./snapshot.sh")
+        self.cmd("./record.py")
         log = self.source / "backup-record.md"
         evidence = log.read_text()
-        self.assertIn("快照 ID", evidence)
+        self.assertIn("本机：y7000p（y7000p）", evidence)
         with subprocess.Popen(["python3", "watch.py", "--debounce", "0.1", "--duration", "1"],
                               cwd=HERE, env=self.env, stdout=subprocess.PIPE, text=True) as proc:
             self.assertIn("startup", proc.stdout.readline())
@@ -247,7 +194,7 @@ class Backup(unittest.TestCase):
         text = log.read_text()
         marker = "<!-- toolbox:pending -->"
         self.assertIn(marker, evidence)
-        self.assertEqual(text.partition(marker)[0], evidence.partition(marker)[0])
+        self.assertIn("本机：y7000p（y7000p）", text)
         self.assertEqual(text.count(marker), 1)
         self.assertIn("未核对 2", text)
         self.assertIn("元数据差异：新增 1", text)
@@ -258,7 +205,6 @@ class Backup(unittest.TestCase):
 
     def test_watch(self):
         root = Path(self.env["HOME"])
-        self.env.pop("RESTIC_PASSWORD")
         self.env["PATH"] = str(root)
         args = ["/usr/bin/python3", "-B", "watch.py", "--duration", "1.6", "--debounce", "0.15"]
         with subprocess.Popen(args, cwd=HERE, env=self.env, text=True, stdout=subprocess.PIPE,
@@ -283,7 +229,7 @@ class Backup(unittest.TestCase):
         self.assertEqual(second["changes"], dict(added=1, removed=0, modified=1))
         self.assertEqual(second["counts"]["notes"], 2)
         self.assertNotIn("private", out)
-        self.assertFalse(self.cloud.exists() or self.repo.exists())
+        self.assertFalse(self.cloud.exists())
         self.assertEqual((self.source / "backup-record.md").read_text(), "ignore")
         (sub / "private-name").unlink()
         restart = self.cmd(*args, "--duration", "0.05")
@@ -291,58 +237,20 @@ class Backup(unittest.TestCase):
 
     def offline(self, *options):
         args = ["/usr/bin/python3", "-B", "watch.py", "--duration", "0.02", *options]
-        with patch.dict(self.env, PATH="/nonexistent", RESTIC_PASSWORD=""):
+        with patch.dict(self.env, PATH="/nonexistent"):
             return json.loads(self.cmd(*args))["pending"]
 
     def test_pending(self):
-        root = Path(self.env["HOME"])
-        pending = root / "state/pending.json"
-        edited = self.source / "apps/a"
-        # Move the source after restic returns, before record can inspect it.
-        wrapper = root / "restic"
-        wrapper.write_text('#!/bin/sh\n/usr/bin/restic "$@" || exit $?\n'
-                           'if [ "$3" = backup ]; then printf after > apps/a; fi\n')
-        wrapper.chmod(0o700)
-        with patch.dict(self.env, PATH=str(root) + ":" + os.defpath):
-            self.cmd("./snapshot.sh", "--init")
-        data = json.loads(pending.read_bytes())
-        self.assertEqual(data["summary"]["core"]["modified"], 1)
+        self.cmd("./record.py")
+        pending = self.state / "pending.json"
         self.assertEqual(pending.stat().st_mode & 0o777, 0o600)
         self.assertNotIn("private", pending.read_text())
-        self.assertNotIn(str(root), pending.read_text())
-        new = self.source / "apps/new"
-        other = self.source / "extensions/b"
-        new.touch()
-        self.assertEqual(self.offline("--legacy-restic")["core"]["added"], 1)
-        other.unlink()
-        self.assertEqual(self.offline("--legacy-restic")["core"], dict(added=1, modified=1, removed=1, metadata_only=0))
-        new.unlink()
-        edited.write_text("private-value")
-        other.write_text("private-value")
-        self.assertEqual(self.offline("--legacy-restic")["core"], dict(added=0, modified=0, removed=0, metadata_only=2))
-        edited.write_text("new contents!")
-        wrapper.write_text('#!/bin/sh\nif [ "$4" = dump ] && [ "$6" != /apps/a ]; then exit 2; fi\n'
-                           'exec /usr/bin/restic "$@"\n')
-        with patch.dict(self.env, PATH=str(root) + ":" + os.defpath):
-            self.cmd("./snapshot.sh")
-        updated = json.loads(pending.read_bytes())
-        self.assertNotEqual(updated["snapshot"], data["snapshot"])
-        self.assertEqual(updated["summary"]["core"]["modified"], 0)
-        self.assertEqual(updated["baseline"][hashlib.sha256(b"apps/a").hexdigest()]["digest"],
-                         hashlib.sha256(edited.read_bytes()).hexdigest())
-        self.cmd("./record.py", "--snapshot-complete", data["snapshot"], fail=True)
-        self.assertEqual(updated, json.loads(pending.read_bytes()))
-        self.assertIn("新增 0，修改 0，删除 0", (self.source / "backup-record.md").read_text())
-
-        # Even a failed command that leaves a newer restic snapshot cannot reset pending.
-        wrapper.write_text('#!/bin/sh\n/usr/bin/restic "$@" || exit $?\n'
-                           'if [ "$3" = backup ]; then exit 3; fi\n')
-        edited.write_text("not successful")
-        with patch.dict(self.env, PATH=str(root) + ":" + os.defpath):
-            self.cmd("./snapshot.sh", fail=True)
-        self.cmd("./record.py", "--legacy-restic", fail=True)
-        self.assertEqual(updated, json.loads(pending.read_bytes()))
-        self.assertEqual(self.offline("--legacy-restic")["core"]["modified"], 1)
+        self.assertNotIn(self.env["HOME"], pending.read_text())
+        self.assertEqual(self.offline()["uncovered"], 3)
+        (self.source / "apps/new").touch()
+        self.assertEqual(self.offline()["uncovered"], 4)
+        (self.source / "extensions/b").unlink()
+        self.assertEqual(self.offline()["uncovered"], 3)
 
     def test_max_wait(self):
         args = ["python3", "-B", "watch.py", "--debounce", "5", "--max-wait", "0.25", "--duration", "1.4"]
@@ -358,7 +266,7 @@ class Backup(unittest.TestCase):
 
     def test_history(self):
         self.offline()
-        log = self.exports.parent / "history-myarch.jsonl"
+        log = self.state / "history-myarch.jsonl"
         first = log.read_bytes()
         self.offline()
         self.assertEqual(log.read_bytes(), first)
@@ -380,90 +288,18 @@ class Backup(unittest.TestCase):
         self.assertEqual(entries[:6], [json.loads(first), *evidence])
         self.assertEqual(sorted(i["task"] for i in entries[6:]), list(range(8)))
 
-    def test_fnox(self):
-        root = Path(self.env["HOME"])
-        self.env.pop("RESTIC_PASSWORD")
-        default = root / ".envs/restic-password.txt"
-        default.parent.mkdir()
-        default.write_text("fixture-only")
-        default.chmod(0o600)
-        self.cmd("./snapshot.sh", "--init")
-        config = root / ".config/fnox/restic-myarch/fnox.toml"
-        config.parent.mkdir(parents=True)
-        config.touch()
-        # Only substitute the module location, never touch a real password helper.
-        fake = root / "_device.py"
-        shutil.copyfile(HERE / "_device.py", fake)
-        self.cmd("python3", fake, "--auth", fail=True)
-        probe = ("import _device as d; from unittest.mock import patch; import os; "
-                 "ctx=patch('os.access',return_value=True); ctx.start(); "
-                 "ctx2=patch('pathlib.Path.is_file',return_value=True); ctx2.start(); "
-                 "d.configure_auth(); print(os.environ.get('RESTIC_PASSWORD_COMMAND', 'file'))")
-        self.assertEqual(self.cmd("python3", "-P", "-c", probe).strip(), str(root / "restic-fnox"))
-        with patch.dict(self.env, FIXTURE_HOST="y7000p"):
-            self.assertEqual(self.cmd("python3", "-P", "-c", probe).strip(), "file")
-        with patch.dict(self.env, BACKUP_PASSWORD_FILE=str(default)):
-            self.cmd("./record.py", "--legacy-restic")
-            self.cmd("./check.sh")
-        with patch.dict(self.env, RESTIC_PASSWORD="fixture-only", BACKUP_PASSWORD_FILE="nonexistent"):
-            self.cmd("./record.py", "--legacy-restic")
-        with patch.dict(self.env, RESTIC_PASSWORD_FILE=str(default)):
-            self.cmd("./record.py", "--legacy-restic")
-        # Simulate an executable but failing auto-selected helper, not the user's file.
-        with (root / "sitecustomize.py").open("a") as stream:
-            stream.write("from pathlib import Path\norig = Path.with_name\n"
-                         "Path.with_name = lambda p, n: Path('/usr/bin/false') if n == 'restic-fnox' else orig(p, n)\n")
-        self.cmd("./check.sh", fail=True)
-        self.cmd("./record.py", "--legacy-restic", fail=True)
-        with patch.dict(self.env, RESTIC_PASSWORD_COMMAND="/usr/bin/false", BACKUP_PASSWORD_FILE=str(default)):
-            self.cmd("./record.py", "--legacy-restic", fail=True)
-            self.cmd("./check.sh", fail=True)
-
     def test_record(self):
-        nested = self.source / "apps/backup-record.md"
-        nested.write_text("never snapshot")
-        self.cmd("./snapshot.sh", "--init")
-        listing = self.cmd("restic", "-r", self.repo, "ls", "latest")
-        self.assertNotIn("backup-record.md", listing)
+        (self.source / "apps/backup-record.md").write_text("excluded")
+        self.cmd("./record.py")
         log = self.source / "backup-record.md"
-        self.assertIn("新增 0，修改 0，删除 0", log.read_text())
-        (self.source / "extensions/b").unlink()
-        (self.source / "secrets/private-name").rename(self.source / "secrets/new-private-name")
-        edited = self.source / "apps/a"
-        old = edited.stat()
-        edited.write_text("another-value")
-        os.utime(edited, ns=(old.st_atime_ns, old.st_mtime_ns))
-        (self.source / "apps/new").touch()
-        self.cmd("./record.py", "--cloud", "--cloud-restic-dir", "missing:private-error")
+        self.assertEqual(self.offline()["uncovered"], 3)
         text = log.read_text()
-        self.assertIn("新增 2，修改 1，删除 2", text)
-        self.assertIn("本地 notes：1 个文件", text)
         self.assertNotIn("private", text)
-        self.assertIn("查询失败", text)
         self.assertNotIn(str(self.source.parent), text)
         self.assertEqual(log.stat().st_mode & 0o777, 0o600)
-        self.cmd("./record.py", "--output", self.source / "notes/leak", fail=True)
-
-    def test_historical_hostname(self):
-        with patch.dict(self.env, FIXTURE_HOST="home-laptop", BACKUP_DEVICE="y7000p"):
-            self.cmd("python3", "_device.py", fail=True)
-            self.cmd("python3", "watch.py", "--duration", "0.01", fail=True)
-        self.env["FIXTURE_HOST"] = "y7000p"
-        self.cmd("restic", "-r", self.repo, "init")
-        subprocess.run(["restic", "-r", self.repo, "backup", "--host", "home-laptop",
-                        "apps", "extensions", "secrets"], env=self.env, cwd=self.source,
-                       check=True, capture_output=True)
-        self.cmd("./record.py", "--legacy-restic")
-        self.assertIn("home-laptop\uFF08y7000p\uFF09", (self.source / "backup-record.md").read_text())
-        (self.source / "apps/a").write_text("new")
-        self.assertEqual(self.offline("--legacy-restic")["core"]["modified"], 1)
-        self.cmd("./snapshot.sh")
-        snaps = json.loads(self.cmd("restic", "-r", self.repo, "snapshots", "--json"))
-        by_host = {s["hostname"]: s for s in snaps}
-        self.assertEqual(by_host["y7000p"]["parent"], by_host["home-laptop"]["id"])
-        self.cmd("python3", "retention.py", "owner", self.repo)
-        with patch.dict(self.env, FIXTURE_HOST="myarch"):
-            self.cmd("python3", "retention.py", "owner", self.repo, fail=True)
+        for path in (self.source / "notes/leak", self.state / "other", self.source / "other"):
+            self.cmd("./record.py", "--output", path, fail=True)
+            self.assertFalse(path.exists())
 
     def test_course_coverage(self):
         course = "\u8D44\u6599/\u8BFE\u7A0B/\u7B2C\u4E00\u8BFE"
@@ -473,7 +309,7 @@ class Backup(unittest.TestCase):
         for i in range(45):
             (folder / "sub" / f"{i}.pdf").write_text("one")
         lesson = folder / "sub/0.pdf"
-        self.cmd("./snapshot.sh", "--init")
+        self.cmd("./record.py")
         self.cmd("./pack-books.py", course)
         self.cmd("./upload.py", "--apply")
         self.cmd("./upload.py", "--verify", "notes/n.md")
@@ -534,9 +370,11 @@ class Backup(unittest.TestCase):
             part.write_bytes(good)
         with patch.dict(self.env, RCLONE_CONFIG_ALIST_URL="http://fixture.invalid"):
             self.assertEqual(self.offline()["resources"]["status"], "unknown")
+            self.cmd("./record.py", "--openlist-url", "http://127.0.0.1:5244/dav")
+            self.assertEqual(json.loads((self.state / "pending.json").read_bytes())["summary"], full)
         self.assertEqual(full, self.offline())
         # One prior direct readback overlaps a package member, not a 46th source.
-        evidence, = self.exports.parent.glob("verified-*.json")
+        evidence, = self.state.glob("verified-*.json")
         raw = evidence.read_bytes()
         history = json.loads(raw)
         key = hashlib.sha256(str(lesson.relative_to(self.source)).encode()).hexdigest()
@@ -576,7 +414,7 @@ class Backup(unittest.TestCase):
         lesson.write_bytes(b"one")
         (book / "a b.pdf").touch()
         (self.source / "notes/link").symlink_to(self.source / "secrets/private-name")
-        for name in ("notes/vault.kdbx", "notes/.env", "notes/backup-record.md", "resources/cold.tar"):
+        for name in ("notes/vault.kdbx", "notes/.env", "notes/restic-password.txt", "notes/backup-record.md", "resources/cold.tar"):
             (self.source / name).touch()
         self.cmd("./upload.py", "--apply", fail=True)
         self.cmd("./pack-books.py", course)
@@ -612,81 +450,6 @@ class Backup(unittest.TestCase):
         self.cmd("./upload.py", "--verify", "notes/n.md", fail=True)
         self.assertEqual(self.offline()["notes"]["status"], "unknown")
         self.cmd("./upload.py", "--verify", "../secrets/private-name", fail=True)
-
-    def test_restore_gate(self):
-        self.cmd("./snapshot.sh", "--init")
-        self.cmd("./publish.sh", "--dry-run")
-        archive, = self.exports.glob("*.tar")
-        # Fail restic check, fail restore, then simulate success without output.
-        for stage in ("check", "restore", "empty"):
-            calls = []
-
-            def backend(repo, *args, quiet=False, calls=calls, stage=stage):
-                calls.append(args[0])
-                if args[0] == stage:
-                    raise subprocess.CalledProcessError(1, args[0])
-                if args[0] == "snapshots":
-                    return json.dumps([{"id": "a" * 64, "time": "2026-01-01", "hostname": "myarch"}])
-                return b""
-
-            argv = ["retention", str(self.repo), str(self.exports), "10", "6", "1", "2", "--apply"]
-            with (
-                patch("_device.DEVICE", "myarch"), patch("sys.argv", argv), patch.object(retention, "restic", backend),
-                patch("tempfile.tempdir", self.env["TMPDIR"]),
-                self.assertRaises((ValueError, subprocess.CalledProcessError)),
-            ):
-                retention.main()
-            self.assertNotIn("forget", calls)
-            self.assertTrue(archive.exists())
-            if stage != "check":
-                self.assertIn("restore", calls)
-
-    def test_retention(self):
-        self.cmd("./snapshot.sh", "--init")
-        (self.source / "apps/a").write_bytes(b"changed")
-        self.cmd("./snapshot.sh")
-        self.cmd("./publish.sh", "--dry-run")
-        archive, = self.exports.glob("*.tar")
-        names = [f"myarch-2020010{i}T000000Z-abcd1234.tar" for i in (1, 2)]
-        for name in names:
-            shutil.copyfile(archive, self.exports / name)
-            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-            (self.exports / (name + ".sha256")).write_text(f"{digest}  {name}\n")
-        other = self.exports / "myarch-20191231T000000Z-short.tar"
-        other.touch()
-        remote = self.cloud / "restic/myarch"
-        args = ["./cleanup.sh", "--cloud", "--keep-last", "1", "--keep-monthly", "0"]
-        self.cmd(*args, "--apply", fail=True)  # remote listing failure
-        shutil.copytree(self.exports, remote)
-        original = sorted(p.name for p in self.exports.iterdir())
-
-        def unchanged():
-            for folder in (remote, self.exports):
-                self.assertEqual(sorted(p.name for p in folder.iterdir()), original)
-            self.assertEqual(len(json.loads(self.cmd("restic", "-r", self.repo, "snapshots", "--json"))), 2)
-
-        preview = self.cmd("./cleanup.sh", "--cloud")
-        self.assertIn(names[0], preview)
-        self.assertNotIn(other.name, preview)
-        self.cmd(*args)
-        self.cmd(*args, "--dry-run")
-        self.cmd(*args, "--dry-run", "--apply", fail=True)
-        unchanged()
-        sidecar = remote / (archive.name + ".sha256")
-        sidecar.unlink()
-        self.cmd(*args, "--apply", fail=True)
-        sidecar.write_bytes((self.exports / (names[0] + ".sha256")).read_bytes())
-        self.cmd(*args, "--apply", fail=True)
-        unchanged()
-        shutil.copyfile(self.exports / sidecar.name, sidecar)
-        (remote / archive.name).write_bytes(b"not a restic archive")
-        self.cmd(*args, "--apply", fail=True)
-        unchanged()
-        shutil.copyfile(archive, remote / archive.name)
-        self.cmd(*args, "--apply")
-        for folder in (remote, self.exports):
-            self.assertEqual({p.name for p in folder.iterdir()}, set(original) - {names[0], names[0] + ".sha256"})
-        self.assertEqual(len(json.loads(self.cmd("restic", "-r", self.repo, "snapshots", "--json"))), 1)
 
 
 if __name__ == "__main__":
