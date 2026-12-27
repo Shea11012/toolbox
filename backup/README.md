@@ -1,8 +1,10 @@
 # 本地加密备份与云端归档
 
-返回 [toolbox](../README.md)。
+返回 [toolbox](../README.md) · [Hub 个人备份规范](/home/mxy/workspace-hub/docs/backup.md)（设备分工、权限与验收）。
 
 本目录将 `~/Documents/backup` 中的配置与敏感数据做成 restic 本地加密快照，再打包复制到百度云端。快照、上传、回读与清理均手动运行；仅本地状态监听可选用 systemd 用户服务，无 timer。[容器数据备份与 OpenList 接收挂载](../image-tools/README.md)另见部署说明。
+
+**只查状态**：只读已有 `backup-record.md` 的授权摘要，分别看各段时间和[三种证据](/home/mxy/workspace-hub/docs/backup.md#三种证据)。`record.py` 会开仓、读源并写状态，`watch.py` 离线但也会读源和写状态；`compare.py` 默认不写基线，但要跨机读文件。均不属于单纯查看报告。
 
 ## 文件与职责
 
@@ -15,6 +17,8 @@
 | [`pack-books.py`](pack-books.py) | 将书籍目录打包为带清单和校验和的 ZIP；不删除源文件 |
 | [`upload.py`](upload.py) | 按白名单预览或复制资源和笔记，支持远端回读抽查 |
 | [`record.py`](record.py) | 在备份根目录生成 `backup-record.md`，汇总最新快照、未备份变更和云端状态 |
+| [`compare.py`](compare.py) | 双机比较；保存或迁移基线须显式选择 |
+| [`restic-fnox`](restic-fnox) | 本机 restic 专用取密入口，不直接调用取密 |
 | [`cleanup.sh`](cleanup.sh) | 按保留策略预览或清理本地快照、本地导出和云端旧归档 |
 | [`backup-watch.service`](backup-watch.service) | 可选 Linux 用户服务，只运行离线状态监听 [`watch.py`](watch.py) |
 | [`_common.sh`](_common.sh) | 默认路径、凭据检查、校验和与运行锁的公共函数 |
@@ -34,7 +38,7 @@
 | 云端目标目录 | `alist:/baidu/backup/restic/myarch` | `BACKUP_CLOUD_DIR` 或 `--remote REMOTE:PATH` |
 | 本机 OpenList WebDAV | `http://127.0.0.1:5244/dav` | `RCLONE_CONFIG_ALIST_URL` |
 
-仓库、状态均放在源外，互不嵌套。云端覆盖路径必须以本机设备段结尾，不含其他设备段。仅 myarch 默认使用回环 URL；笔记本访问 alist 必须显式设置 `RCLONE_CONFIG_ALIST_URL`，不改配置；2026-12-27 实测 y7000p 可用 `RCLONE_CONFIG_ALIST_URL=http://myarch:5244/dav`（需 myarch 在线且 OpenList 监听可达）完成上传和回读。共享 resources / notes 的 `upload.py --apply` 和回读只在 myarch 执行；笔记本可离线预览。快照追加、发布和清理前检查仓库全部快照的 hostname，混库、来源不明则停止。只读恢复仍可手选仓库或下载包。
+仓库、状态均放在源外，互不嵌套。云端覆盖路径必须以本机设备段结尾，不含其他设备段。仅 myarch 默认使用回环 URL；笔记本访问 alist 必须显式设置 `RCLONE_CONFIG_ALIST_URL`，不改配置；2026-12-27 实测 y7000p 可用 `RCLONE_CONFIG_ALIST_URL=http://myarch:5244/dav`（需 myarch 在线且 OpenList 监听可达）完成上传和回读。共享 resources / notes 的 `upload.py --apply` 和回读只在 myarch 执行；笔记本可离线预览。快照追加、发布和清理前检查仓库全部快照的 hostname，混库、来源不明则停止。恢复可手选仓库或下载包，需另核实来源和对应凭据，结果写入独立目录。
 
 ## 首次准备
 
@@ -55,11 +59,11 @@ PY
 
 **restic 认证顺序**（Shell 入口、record.py 和保留检查共用）：
 
-- record.py 的显式 `--password-file` 优先；否则沿用非空 RESTIC_PASSWORD、RESTIC_PASSWORD_FILE 或 RESTIC_PASSWORD_COMMAND（只设一种），再选 BACKUP_PASSWORD_FILE。文件须为可读普通文件，权限 0600 或更严。
-- 都未指定时，若本机存在 `$HOME/.config/fnox/restic-<逻辑设备>/fnox.toml`（myarch 或 y7000p），自动将本模块同目录 restic-fnox 的绝对路径交给 RESTIC_PASSWORD_COMMAND。该可执行文件随模块提供，正常取密仅供 restic 调用；脚本及配置目录建议 0700、配置文件 0600，限本人所有，勿将凭据放入项目、参数、日志或同步范围。成功仅向 stdout 返回密码，失败非零退出，不要手工打印测试。
+- record.py 的显式 `--password-file` 优先；否则沿用非空 RESTIC_PASSWORD、RESTIC_PASSWORD_FILE 或 RESTIC_PASSWORD_COMMAND（只设一种），再选 BACKUP_PASSWORD_FILE。显式密码文件须为可读普通文件，组和其他用户无权限，建议 0600。
+- 都未指定时，若本机存在 `$HOME/.config/fnox/restic-<逻辑设备>/fnox.toml`（myarch 或 y7000p），自动将本模块同目录 restic-fnox 的绝对路径交给 RESTIC_PASSWORD_COMMAND。该可执行文件随模块提供，正常取密仅供 restic 调用；脚本建议 0700；设备配置目录须本人所有、组和其他用户无权限（建议 0700），配置与身份均须本人所有、单硬链接、非空普通文件、权限恰为 0600，勿将凭据放入项目、参数、日志或同步范围。成功仅向 stdout 返回密码，失败非零退出，不要手工打印测试。
 - 配置存在而脚本缺失、不可执行或解密失败时停止，不自动换用旧文件。仅无本机配置时兼容旧路径 `~/.envs/restic-password.txt`，两端均已无此文件；紧急恢复须自行提供安全副本，在受信环境单次显式指定 RESTIC_PASSWORD_FILE，先清除冲突的其他 RESTIC_PASSWORD* 变量。切换只是取密方式变化，不生成或更改仓库密码，保留离线恢复材料。
 
-3. 仅新仓库初始化并创建第一份快照：
+3. 仅新仓库初始化并创建第一份快照。已手动 `restic init` 的本机空库直接运行 `./snapshot.sh`（不加 `--init`）；只有首快照预检允许空列表，发布和清理要求已有本机快照。全新仓库示例：
 
 ```bash
 cd ~/workspace/mxy/toolbox/backup
@@ -78,7 +82,7 @@ cd ~/workspace/mxy/toolbox/backup
 
 ## 上传到百度云端
 
-先只生成归档并校验，不联网：
+先生成归档并校验，不联网，但会访问仓库、写锁和本地导出。后续无参数发布会另建新包，复用这份用 `--archive`：
 
 ```bash
 ./publish.sh --dry-run
@@ -108,7 +112,7 @@ myarch 的预览结果在 `~/.local/state/restic-backup/exports/`，归档包含
 
 ## 恢复
 
-目标目录必须是新目录或空目录，脚本不会覆盖现有数据。
+选择源、仓库和状态目录之外的私有新目录或空目录。`--dry-run` 也可能建目录、解包和取密。`restore.sh` 不自动执行 `restore --verify`，恢复后另行核验；应用导入另授权。
 
 从本地仓库恢复最新完整快照：
 
@@ -141,7 +145,7 @@ RCLONE_CONFIG_ALIST_URL=http://127.0.0.1:5244/dav \
 ./restore.sh --archive "$verify_dir/$base" --target "$verify_dir/restored"
 ```
 
-`--archive` 会先验证相邻 `.sha256`，再解包到临时仓库并恢复；需要和创建该快照时相同的 restic 密码。恢复结果放在独立位置，核对后用对应应用实际导入或打开关键文件验证。
+`--archive` 会先验证相邻 `.sha256`，再解包到临时仓库并恢复；需要和创建该快照时相同的 restic 密码。恢复结果放在独立位置，按授权核对关键文件。
 
 ## 完整性检查
 
@@ -175,16 +179,18 @@ cd ~/workspace/mxy/toolbox/backup
 ./upload.py notes --apply            # 只上传笔记
 ./upload.py --apply                  # 或一次上传两类
 ./upload.py resources --verify 'resources/books/计算机/课程与面试/业务开发算法.zip'
+./upload.py resources --verify 'resources/books/计算机/课程与面试/业务开发算法.zip.manifest.tsv'
+./upload.py resources --verify 'resources/books/计算机/课程与面试/业务开发算法.zip.sha256'
 ./upload.py notes --verify 'notes/实际相对文件名.md'
 ```
 
 - 源根使用 `BACKUP_SOURCE_ROOT` 或 `--source`。只遍历 `resources/books`（单本 PDF/EPUB/MOBI/AZW/AZW3/DJVU/TXT）、`resources/pictures`（常见图片与动态壁纸）、`resources/audios`（仅 `.age` 加密包） 和 `notes`，保留相对路径。根记录、快照目录、隐藏项、链接、常见密钥和冷归档不在上传清单。不要在这些目录混放凭据。
 - 名含“课程”或名为 courses 的分类下一级目录，以及在打包目录有同路径 ZIP 或伴随文件的目录，均按课程处理。其他课程显式重复指定 `--course 相对书籍目录`。包目录可用 `--archives` 指定，与打包的 `--output` 一致；不整目录上传。每次先对源文件重算清单，核对 ZIP 成员及内容、内外清单、SHA256，再用三件套代替原目录。缺件、内容过期或有排除项时本次计划拒传，先核实再重新打包。
-- 上传请求完成后等待 OpenList 转存，`--verify` 只接受当前清单中相对目标根的单文件，从远端 `copyto` 到全新临时目录，比对本地 SHA256；可分别抽查书、ZIP、清单和校验文件。抽查不等于全量核验。只有实际回读 SHA256 一致的条目才进入设备、源和目标隔离的 `verified-*.json`；重验前使该项旧证据失效，失败不补回。上传请求不建立基线。执行 `./record.py` 或下次监听扫描后更新待处理段。
+- 上传请求完成后等待 OpenList 转存，`--verify` 只接受当前清单中相对目标根的单文件，从远端 `copyto` 到全新临时目录，比对本地 SHA256；课程覆盖必须像上例逐一回读三件，再按[备份记录](#备份记录)核实源路径覆盖。抽查不等于全量核验。只有实际回读 SHA256 一致的条目才进入设备、源和目标隔离的 `verified-*.json`；重验前使该项旧证据失效，失败不补回。上传请求不建立基线。执行 `./record.py` 或下次监听扫描后更新待处理段。
 
 ## 备份记录
 
-`~/Documents/backup/backup-record.md` 是给人查看的状态记录，由 `record.py` 生成。它位于备份根目录，不在 `apps/`、`extensions/`、`secrets/` 快照范围内，也不上传云端。`snapshot.sh` 和 `publish.sh` 成功后会自动刷新本地记录；需要同时更新云端归档和资源统计时手动运行：
+`~/Documents/backup/backup-record.md` 是给人查看的状态记录，由 `record.py` 生成。它位于备份根目录，不在 `apps/`、`extensions/`、`secrets/` 快照范围内，也不上传云端。`snapshot.sh` 快照成功或 `publish.sh` 上传成功后会尝试刷新本地记录（不含 `upload.py`）；遇到刷新警告应另核对报告时间。需要同时更新云端归档和资源统计时手动运行：
 
 ```bash
 ./record.py --cloud
@@ -230,8 +236,6 @@ python3 -B compare.py --keepass
 
 首次仅列单端存在或两端不同，不推断删除。此后分别统计新增、修改、删除；双方均变时另计同变或冲突（含删改）。输出 `equal` 判断是否一致，正常比较有差异也返回 0。仅两端非空、一致且本地复扫不变才允许显式更新。离线、超时、设备不符或清单错误返回非零，不更新。比较不是原子快照，先暂停写入；分叉时人工保留两版再处理。
 
-已手动执行 restic init 的本机空库直接运行 `./snapshot.sh`（不加 --init）。仅首快照预检接受成功列出的空列表，发布和清理仍要求已有本机快照。
-
 ## 本地状态监听（Linux）
 
 ```bash
@@ -240,7 +244,7 @@ python3 -B watch.py --debounce 1 --max-wait 5 --duration 15  # 秒；到期不�
 python3 -B test_backup.py Backup.test_watch Backup.test_overflow -v  # 临时目录，约 2 秒
 ```
 
-通过 libc inotify 递归监听 apps、extensions、secrets、resources（含 books）和 notes。myarch 另监听已有的默认课程归档树和状态目录内 verified 清单的替换，不把这些对象计入源变化；启动后首次创建归档根时应手动刷新或等下一次源变动。启动与队列溢出重扫，目录变动重建监听；忽略根记录、常见临时写及链接目标。静默 120 秒或本批首个有效事件后 600 秒（--max-wait）即触发扫描，以先到为准；等待使用 select，不轮询。监听摘要仍只表示相对上次扫描的元数据变化；另读本地保存的基线和需核对的源文件，更新 pending.json 和待处理段。没有基线时显示未知，不启动 restic。向设备状态目录写 `watch-*.json`、`watch-report.json` 和历史，并在终端输出摘要；仅当根记录为本工具生成的本机报告时，在共享状态锁和目录锁下原子更新待处理段和末尾监听摘要，不创建报告或更新快照、云端证据。record.py 重建时合入同源最新摘要；非工具文件请先自行移开。短测：`python3 -B test_backup.py Backup.test_first_watch Backup.test_watch -v`。监听不读密码、不调用 hc/restic/rclone、不联网、不安装服务。未达防抖时间的变更在下次启动重扫；监视额度不足时报错退出。最长等待不含锁等待和扫描耗时。默认前台手动运行。只需离线刷新一次可用 `python3 -B watch.py --duration 0.1`（会写本地状态与已存在的工具根报告）。
+通过 libc inotify 递归监听 apps、extensions、secrets、resources（含 books）和 notes。myarch 另监听已有的默认课程归档树和状态目录内 verified 清单的替换，不把这些对象计入源变化；启动后首次创建归档根时应手动刷新或等下一次源变动。启动与队列溢出重扫，目录变动重建监听；忽略根记录、常见临时写及链接目标。静默 120 秒或本批首个有效事件后 600 秒（--max-wait）即触发扫描，以先到为准；等待使用 select，不轮询。监听摘要仍只表示相对上次扫描的元数据变化；另读本地保存的基线和需核对的源文件，更新 pending.json 和待处理段。没有基线时显示未知，不启动 restic。向设备状态目录写 `watch-*.json`、`watch-report.json` 和历史，并在终端输出摘要；仅当根记录为本工具生成的本机报告时，在共享状态锁和目录锁下原子更新待处理段和末尾监听摘要，不创建报告或更新快照、云端证据。record.py 重建时合入同源最新摘要；非工具文件请先自行移开。短测：`python3 -B test_backup.py Backup.test_first_watch Backup.test_watch -v`。监听不调用取密入口、hc/restic/rclone，不联网、不安装服务；扫描可读取 secrets 下的源文件计算摘要，须有相应授权。未达防抖时间的变更在下次启动重扫；监视额度不足时报错退出。最长等待不含锁等待和扫描耗时。默认前台手动运行。只需离线刷新一次可用 `python3 -B watch.py --duration 0.1`（会写本地状态与已存在的工具根报告）。
 
 可选用户服务（仅默认目录布局，单实例，不与前台监听并行）：在模块目录运行 `systemd-analyze --user verify ./backup-watch.service` 做静态校验。确认用户服务支持文件系统隔离与 seccomp 后，由操作者自行安装启用：
 
@@ -259,18 +263,22 @@ systemctl --user status backup-watch.service
 
 两台 Arch Linux 均由 mise 按 `fnox@latest` 管理，不固定版本。当前两端已完成迁移、删除原明文密码，不要再次初始化。仅首次迁移且已授权时，在本机确保 age、restic 和 mise 可用、原密码文件由本人持有且权限 0600，并执行 `./restic-fnox --setup`。它不会更改仓库密码或覆盖已有配置；在本机生成或复用独立的 `~/.envs/fnox-age.key`，通过标准输入在本机加密，核对一致后才启用。配置与身份文件均为 0600。禁止全局注入、跨机复制私钥或直接运行取密命令。默认只允许系统 restic 子进程调用此入口（防误操作，不是同 UID 安全隔离）。
 
-每台机器分别将原始仓库密码存入个人密码管理器，保留不依赖该仓库的恢复副本；或分开保管设备专属 age 身份和对应 fnox 密文，两者缺一不可。新迁移时，在独立位置完成恢复验证前保留原文件，脚本不自动移除。日常在无显式密码覆盖时用 `./check.sh --read-data` 验证；紧急回退仅对单次命令显式指定安全恢复副本，勿把凭据写入配置仓库或日志。
+新迁移在独立验证前保留原文件，脚本不自动移除。日常无显式覆盖时 `./check.sh --read-data` 只验证本机解锁和数据块。`restic-fnox` 固定读取当前用户的设备身份，不能用这次成功证明 KeePass 可恢复。
+
+**独立演练（本人逐机操作）**：按[恢复依赖](/home/mxy/workspace-hub/docs/backup.md#独立恢复与清理)先确认主库能独立解锁。本人在密码管理器的图形界面选择本机对应条目的身份附件，不打开预览。优先在本机私有内存目录（0700，非同步目录）另存为新文件，绝不覆盖现用身份；用本地静默二进制比较（如 `cmp -s`，退出 0 相同、1 不同、其他为错误），只记结论。缺件、不符或无安全交互条件即停。
+
+独立验证原密码时，在无凭据变量、无密码命令的私密本地终端直接用系统 restic，显式指定该机仓库，仅在隐藏提示输入由主库独立取得的原密码。用 `restic --no-cache --repo 本机仓库 restore 快照ID --include 已知非敏感文件路径 --target 私有空目录 --verify`，确认该文件确实恢复并核对内容。仅验证所选范围；不证明附件已独立解密 fnox。若要验证附件链，须在不能访问现用身份的隔离环境中，仅用附件和匹配的设备密文完成同样的恢复。不要把密码、附件或输出发给 Agent。
 
 ## 保留策略
 
-[`cleanup.sh`](cleanup.sh) 默认只预览，不删除任何内容：
+[`cleanup.sh`](cleanup.sh) 默认只预览，不删除；仍会取密、加锁并在指定 `--cloud` 时访问远端。执行 `--apply` 前须满足[独立恢复与清理](/home/mxy/workspace-hub/docs/backup.md#独立恢复与清理)并取得明确删除授权，脚本不会检查 KeePass 恢复条件：
 
 ```bash
 ./cleanup.sh --cloud              # 预览本地快照、本地导出和云端归档会怎样清理
-./cleanup.sh --cloud --apply      # 确认预览后执行
+./cleanup.sh --cloud --apply      # 仅在上述条件满足且复核预览后执行
 ```
 
-默认 `--keep-last 10 --keep-monthly 6`，保留最近 10 份及 6 个月度快照；`--keep-exports 2 --keep-cloud 2` 各保留最新两对。只认本层 `<设备>-YYYYMMDDTHHMMSSZ-八位英数字.tar` 和同名 `.tar.sha256`。默认或 `--dry-run` 只列计划；不加 `--cloud` 不查、不清云端。
+默认 `--keep-last 10 --keep-monthly 6`，由 restic forget 按默认 `host,paths` 分组取最近 10 份和 6 个月度保留集的并集，非固定 16 份。历史主机名可能另成组，别与快照选父的 `--group-by paths` 混淆；`--keep-exports 2 --keep-cloud 2` 各保留最新两对。只认本层 `<设备>-YYYYMMDDTHHMMSSZ-八位英数字.tar` 和同名 `.tar.sha256`。默认或 `--dry-run` 只列计划；不加 `--cloud` 不查、不清云端。
 
 `--apply` 先列全所有选中位置，检查本地仓库，对每个保留对核对文件名与 SHA256、解包、`restic check --read-data`、实际 `restore --verify` 到临时目录并检查恢复范围。云端两件均重新下载。待删对也逐一下载（云端）、校验和解包查来源，带宽和耗时按全部归档估计。各端最新归档的最新快照必须等于本地最新快照。缺对、数量不足、列举失败、校验或恢复失败、复查清单变化均在 `forget --prune` 和删除前停止。预留足够私密临时空间（含明文恢复，必要时设置 `TMPDIR`）。删除并非跨端事务，执行中断后先重新盘点，不盲目重试。
 
@@ -280,7 +288,7 @@ systemctl --user status backup-watch.service
 
 只分发已授权的**加密库文件**，不传解锁密码、密钥文件、整个目录或明文导出。每次单向、逐台确认：
 
-1. 按 Workspace Hub 的 `docs/multi-device.md` 和 `docs/tools.md` 核实 `hc machine ls`、主机、用户和绝对目录。myarch 本机与 y7000p家目录为 `/home/mxy`；xiaomi-15 先确认私网和 Termux 的实际 `$HOME`、应用可访问的库目录及权限，不套用电脑路径。实际库文件分别确认，关闭各端应用和同步。
+1. 按 Hub 的[分发范围](/home/mxy/workspace-hub/docs/backup.md#分发)、[多设备环境](/home/mxy/workspace-hub/docs/multi-device.md#个人备份与分发)和[远程操作](/home/mxy/workspace-hub/docs/tools.md#远程主机操作)核实 `hc machine ls`、主机、用户和绝对目录。myarch 本机与 y7000p 家目录为 `/home/mxy`；xiaomi-15 先确认私网和 Termux 的实际 `$HOME`、应用可访问的库目录及权限，不套用电脑路径。实际库文件分别确认，关闭各端应用和同步。
 2. 在可信终端设定源文件 `src`、目标注册名 `host`、目标目录 `dir` 和单个文件名 `name`。用 `sha256sum -- "$src"` 与 `hc exec --on "$host" --cwd "$dir" sha256sum -- "$name"` 比较；相同跳过，读取失败先查原因。不同则与上次共同哈希比较；未知、双改或目标独有修改时保留两版、以设备和时间命名冲突副本，人工合并确认，**不能按 mtime 覆盖**。
 3. 仅经批准的安全 hc 通道操作。目标端在同目录用 `mktemp .incoming.XXXXXXXX` 创建私有临时文件，将返回的相对名设为 `tmp`。用 `hc exec --on "$host" --cwd "$dir" -i sh -c 'cat > "$1"' sh "$tmp" < "$src"` 传二进制，不把内容放进参数、日志或对话。检查退出码，以步骤 2 的方式核对临时文件与重新读取的源哈希。
 4. 替换前再次核对目标未变（原先不存在则仍须不存在），留好可回滚副本；有任何差异立即停止。确认后同目录 `hc exec --on "$host" --cwd "$dir" mv -- "$tmp" "$name"` 原子替换，复核权限、最终 SHA256 并由用户实际解锁确认。只清理本次临时文件，保留冲突与回滚副本。
