@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
+import _native
 from _books import matches_archive, sha256_file
 from _device import (DATA, HOST, HOSTS, atomic, configure_auth, event, local_device, locked, now, scope,
                      state_dir, target_id)
@@ -211,9 +212,12 @@ def package_proof(folder, files, cache, digests, previous):
     return None
 
 
-def refresh(state, source, repo, *, snap=None, watch=None):
+def refresh(state, source, repo=None, *, snap=None, watch=None, url=None):
     path = state / "pending.json"
-    data = load(path, source=scope(str(source)), repository=scope(str(repo)))
+    identity = dict(source=scope(str(source)))
+    if repo is not None:
+        identity['repository'] = scope(str(repo))
+    data = load(path, **identity)
     if snap is not None:
         if (HOSTS.get(snap.get("hostname")) != local_device() or
                 set(snap.get("paths", [])) != {str(source / name) for name in CORE}):
@@ -221,7 +225,8 @@ def refresh(state, source, repo, *, snap=None, watch=None):
             data = {k: data[k] for k in ("source", "repository", "device", "version")}
         else:
             data.update(baseline=snapshot_files(repo, snap, data), snapshot=snap["id"])
-    baseline = data.get("baseline", {})
+    baseline = data.get("baseline", {}) if repo is not None else {}
+    uncovered = 0
     _, manifest = verified_manifest(state, source)
     verified = manifest.get("files", {})
     cache = {}
@@ -237,6 +242,9 @@ def refresh(state, source, repo, *, snap=None, watch=None):
                 courses[folder] = (keys, {})
 
     def observe(key, meta, fd, rel, info):
+        nonlocal uncovered
+        if rel.parts[0] in CORE and stat.S_ISREG(info.st_mode) and _native.uncovered(rel):
+            uncovered += 1
         member = False
         if courses and BOOKS in rel.parents:
             for parent in rel.parents:
@@ -267,8 +275,8 @@ def refresh(state, source, repo, *, snap=None, watch=None):
     data["packages"] = proofs
     core = {k for k, v in current.items() if v[0] in CORE and
             (stat.S_ISREG(v[-1]) or stat.S_ISLNK(v[-1]))}
-    summary = {"core": None}
-    if "snapshot" in data:
+    summary = dict(apps=_native.summary(state, source, url), uncovered=uncovered)
+    if repo is not None and "snapshot" in data:
         common = core & baseline.keys()
         modified = {k for k in common if cache[k][1] != baseline[k]["digest"]}
         summary["core"] = dict(added=len(core - baseline.keys()), removed=len(baseline.keys() - core),
@@ -296,11 +304,7 @@ def refresh(state, source, repo, *, snap=None, watch=None):
 
 def describe(data):
     summary = data["summary"]
-    core = summary["core"]
-    text = "未知（缺少本机快照基线）" if core is None else (
-        f"相对快照 {data['snapshot'][:8]}：新增 {core['added']}，修改 {core['modified']}，删除 {core['removed']}，"
-        f"仅元数据变化 {core['metadata_only']}（不计入内容修改）")
-    lines = ["## 本机待处理", "", f"- 核对时间：{data['checked_at']}", "- 核心配置与敏感数据：" + text]
+    lines = ["## 本机待处理（应用原生备份）", "", f"- 核对时间：{data['checked_at']}", *_native.describe(summary)]
     for group in ROOTS[3:]:
         info = summary[group]
         status = {"unknown": "未知（无可比回读清单）", "partial": "部分", "complete": "完整"}[info["status"]]
@@ -308,6 +312,11 @@ def describe(data):
                      f"内容修改 {info['modified']}，本地缺失 {info['removed']}，未核对 {info['unknown']}")
         if info["package_stale"]:
             lines.append("  - 课程包证据不全或已过期：核对源与包，必要时重新打包并逐件回读验证。")
+    if "core" in summary:
+        core = summary["core"]
+        lines.append(f"- restic 历史对照（不计入原生待处理）：相对快照 {data['snapshot'][:8]}："
+                     f"新增 {core['added']}，修改 {core['modified']}，删除 {core['removed']}，"
+                     f"仅元数据变化 {core['metadata_only']}（不计入内容修改）")
     return "\n".join(lines + ["- 仅据本机保存的证据，未实时验证云端或对端，需手动核对。", ""])
 
 

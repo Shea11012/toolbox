@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write a human-readable backup status record outside restic's snapshot scope."""
+"""Refresh native app and shared-file evidence offline. Explicit restic options open the historical repository."""
 
 import argparse
 import fcntl
@@ -54,12 +54,57 @@ APP = "<!-- toolbox:apps -->"
 APP_END = "<!-- /toolbox:apps -->"
 
 
-def write_root(source, state, pending, *, body=None, result=None, app=None):
+RESTIC = '## 核心配置与敏感数据（restic）'
+HISTORY = '## restic 历史记录（仅供恢复，不作为当前基线）'
+
+
+def header():
+    return (f"# 备份记录\n\n- 检查时间：{now()}\n- 本机：{local_device()}（{HOST}）\n"
+            "- restic：未查询\n")
+
+
+def historical(body):
+    if RESTIC in body and HISTORY not in body:
+        lines = body.splitlines()
+        lines.insert(4, '\n' + HISTORY + '\n')
+        body = '\n'.join(lines)
+    return body.replace('- 内容差异见本机待处理（改名计为删除和新增）。', '- 历史快照，不代表当前应用覆盖。')
+
+
+def split_record(old):
+    # Sections are optional but ordered, unique and closed on their own lines.
+    base, mark, tail = old.partition(MARK)
+    saved = {}
+    for start, finish in ((PENDING, PENDING_END), (APP, APP_END)):
+        base, found, block = base.partition(start)
+        if found and not (base.endswith('\n\n') and block.startswith('\n')
+                          and block.endswith('\n' + finish + '\n\n')):
+            raise ValueError('Unrecognized record section')
+        saved[start] = found + block
+    markers = [token for pair in ((APP, APP_END), (PENDING, PENDING_END), (MARK, END))
+               if pair[0] in old for token in pair]
+    if ([line for line in old.splitlines() if 'toolbox:' in line] != markers
+            or (saved[APP] and not saved[APP].startswith(APP + '\n## 应用备份（'))
+            or (mark and not (tail.startswith('\n## 本机监听摘要\n') and tail.endswith('\n' + END + '\n')))
+            or (APP in old and not saved[APP])
+            or (PENDING in old and not saved[PENDING])):
+        raise ValueError('Malformed report markers')
+    lines = base.splitlines()
+    if not (len(lines) >= 5 and lines[:2] == ['# 备份记录', ''] and lines[2].startswith('- 检查时间：')
+            and lines[3].startswith(f'- 本机：{local_device()}（') and lines[3].endswith('）')
+            and old.count('- 本机：') == 1 and old.count('# 备份记录\n') == 1
+            and ((lines.count(RESTIC) == 1 and '\n- 快照 ID：' in base and '## 本地与云端' in lines)
+                 or (lines[4:] == ['- restic：未查询', ''] and any(saved.values())))):
+        raise ValueError('Unrecognized record')
+    return base, saved, mark + tail
+
+
+def write_root(source, state, pending, *, body=None, result=None, app=None, output=None):
     # Lock the directory, not the inode replaced by atomic().
     fd = os.open(source, os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
-        path = source / "backup-record.md"
+        path = output or source / "backup-record.md"
         report = state / "watch-report.json"
         if result is not None:
             result = dict(result, source=scope(str(source)))
@@ -67,7 +112,7 @@ def write_root(source, state, pending, *, body=None, result=None, app=None):
         try:
             info = path.lstat()
         except FileNotFoundError:
-            if body is None and app is None:
+            if result is not None:
                 return
             old = ""
         else:
@@ -75,45 +120,28 @@ def write_root(source, state, pending, *, body=None, result=None, app=None):
                 if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
                     raise ValueError("Unsafe record")
                 old = path.read_bytes().decode()
-                if not (old.startswith("# \u5907\u4EFD\u8BB0\u5F55\n\n- \u68C0\u67E5\u65F6\u95F4\uFF1A") and
-                        f"\n- \u672C\u673A\uFF1A{local_device()}\uFF08" in old and
-                        (("\n## 核心配置与敏感数据（restic）\n" in old and "\n- 快照 ID：" in old and
-                          "\n## 本地与云端\n" in old) or ("\n- restic：未查询\n" in old and APP in old)) and
-                        old.count(MARK) == old.count(END) <= 1 and
-                        (MARK not in old or old.endswith(END + "\n"))):
-                    raise ValueError("Unrecognized record")
+                base, saved, section = split_record(old)
             except ValueError:
-                if body is None and app is None:
-                    return
+                if result is not None:
+                    return  # Never overwrite an unrecognized report from the monitor.
                 raise
-        base, marker, tail = old.partition(MARK)
-        saved = {}
-        for start, finish in ((PENDING, PENDING_END), (APP, APP_END)):
-            prefix, found, block = base.partition(start)
-            if (base.count(start) != base.count(finish) or base.count(start) > 1 or
-                    (found and not block.endswith(finish + "\n\n"))):
-                if body is None and app is None:
-                    return
-                raise ValueError("Unrecognized record section")
-            saved[start] = found + block
-            base = prefix
+        if not old:
+            base, saved, section = '', {APP: '', PENDING: ''}, ''
         if body is None:
-            body = base or (f"# 备份记录\n\n- 检查时间：{now()}\n- 本机：{local_device()}（{HOST}）\n"
-                            "- restic：未查询\n")
-        body = body.rstrip("\n") + "\n\n"
+            body = base if RESTIC in base else header()
+        body = historical(body).rstrip("\n") + "\n\n"
         body += saved[APP] if app is None else f"{APP}\n{app}\n{APP_END}\n\n"
         body += saved[PENDING] if pending is None else PENDING + "\n" + describe(pending) + PENDING_END + "\n\n"
-        section = marker + tail
         if result is None and report.is_file() and not report.is_symlink():
             result = json.loads(report.read_text())
         if result and result.get("device") == local_device() and result.get("source") == scope(str(source)):
             stamp = datetime.fromisoformat(result["checked_at"]).isoformat()
             diff = result["changes"]
-            summary = "\u9996\u6B21\u626B\u63CF\uFF0C\u65E0\u53EF\u6BD4\u6570\u636E" if diff is None else (
-                f"\u65B0\u589E {diff['added']:d}\uFF0C\u4FEE\u6539 {diff['modified']:d}\uFF0C\u5220\u9664 {diff['removed']:d}")
-            section = (f"{MARK}\n## \u672C\u673A\u76D1\u542C\u6458\u8981\n\n- \u626B\u63CF\u65F6\u95F4\uFF1A{stamp}\n"
-                       f"- \u76F8\u5BF9\u4E0A\u6B21\u672C\u673A\u626B\u63CF\u7684\u5143\u6570\u636E\u5DEE\u5F02\uFF1A{summary}\n"
-                       f"- \u672A\u5BF9\u7167\u5FEB\u7167\u6216\u4E91\u7AEF\uFF0C\u9700\u624B\u52A8\u6838\u5BF9\u3002\n{END}\n")
+            summary = "首次扫描，无可比数据" if diff is None else (
+                f"新增 {diff['added']:d}，修改 {diff['modified']:d}，删除 {diff['removed']:d}")
+            section = (f"{MARK}\n## 本机监听摘要\n\n- 扫描时间：{stamp}\n"
+                       f"- 相对上次本机扫描的元数据差异：{summary}\n"
+                       f"- 未对照快照或云端，需手动核对。\n{END}\n")
         current = path.lstat() if os.path.lexists(path) else None
         if (not old and current is not None) or (old and (current is None or
                 current.st_ino != info.st_ino or current.st_ctime_ns != info.st_ctime_ns)):
@@ -126,12 +154,13 @@ def write_root(source, state, pending, *, body=None, result=None, app=None):
 def main():
     home = Path.home()
     device = local_device()
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--source", type=Path, default=os.getenv("BACKUP_SOURCE_ROOT") or home / "Documents/backup")
-    parser.add_argument("--repo", type=Path, default=os.getenv("BACKUP_REPOSITORY") or DATA / "restic" / device)
-    parser.add_argument("--password-file", type=Path)
+    parser.add_argument("--legacy-restic", action="store_true", help="Refresh historical restic evidence")
+    parser.add_argument("--repo", type=Path, help="Historical repository (implies --legacy-restic)")
+    parser.add_argument("--password-file", type=Path, help="Implies --legacy-restic")
     parser.add_argument("--state-dir", type=Path, default=STATE_ROOT)
-    parser.add_argument("--cloud", action="store_true")
+    parser.add_argument("--cloud", action="store_true", help="Query remote inventory (implies --legacy-restic)")
     parser.add_argument("--cloud-restic-dir", default=remote_dir())
     parser.add_argument("--cloud-resources-dir", default="alist:/baidu/backup/resources")
     parser.add_argument("--cloud-notes-dir", default="alist:/baidu/backup/notes")
@@ -141,7 +170,9 @@ def main():
     args = parser.parse_args()
     state = state_dir(args.state_dir.expanduser())
     source = args.source.expanduser().resolve(strict=True)
-    repo = args.repo.expanduser().resolve(strict=True)
+    legacy = any((args.legacy_restic, args.repo, args.password_file, args.cloud, args.snapshot_complete is not None))
+    repo = args.repo or Path(os.getenv("BACKUP_REPOSITORY") or DATA / "restic" / device)
+    repo = repo.expanduser().resolve(strict=legacy)
     check_paths(source, repo, state)
     output = args.output.expanduser() if args.output else source / "backup-record.md"
     parent = output.parent.resolve()
@@ -150,6 +181,12 @@ def main():
         raise ValueError("Unsafe output")
     if parent == state.resolve() or state.resolve() in parent.parents:
         raise ValueError("Unsafe output")
+    if not legacy:
+        with locked(state, "pending.lock"):
+            _, pending = refresh(state, source, url=args.openlist_url)
+            write_root(source, state, pending, output=output)
+        print("Backup record updated offline")
+        return
     password = configure_auth(args.password_file)
     if password and password.resolve() == output.resolve():
         raise ValueError("Unsafe output")
@@ -186,17 +223,17 @@ def rebuild(args, source, repo, state, output, parent, device):
             request, verified = item, None
         elif item["stage"] == "readback_verified" and (not request or request["archive"] == item["archive"]):
             verified = item
-    _, pending = refresh(state, source, repo, snap=snap)
-    delta = pending["summary"]["core"]
+    _, pending = refresh(state, source, repo, snap=snap, url=args.openlist_url)
+    delta = pending["summary"].get("core")
     lines = ["# 备份记录", "", f"- 检查时间：{now()}", f"- 本机：{device}（{HOST}）",
              f"- 快照来源（hostname）：{host}（{HOSTS.get(host, '未知')}）", "- 变更来源：未知",
              "- 本地快照：已存在",
              "- 上传请求：" + ("已完成 " + request["checked_at"] if request else "无记录"),
              "- 云端回读恢复验证：" + ("已通过 " + verified["checked_at"] if verified else "未验证"),
-             "- 本地状态摘要，不代表恢复验证成功。", "", "## 核心配置与敏感数据（restic）", "",
+             "- 本地状态摘要，不代表恢复验证成功。", "", RESTIC, "",
              f"- 快照 ID：{snap['id'][:8]}", f"- 创建时间：{datetime.fromisoformat(snap['time']):%F %T %z}",
              "- 快照统计：" + totals(summary.get("total_files_processed", 0), summary.get("total_bytes_processed", 0)),
-             "- 内容差异见本机待处理（改名计为删除和新增）。", "", "## 本地与云端", ""]
+             "", "## 本地与云端", ""]
     exports = state / "exports"
     try:
         lines.append(f"- 本地导出归档：{len(inventory(exports)) if exports.exists() else 0} 对")
@@ -235,7 +272,7 @@ def rebuild(args, source, repo, state, output, parent, device):
     if parent == source:
         write_root(source, state, pending, body=body)
     else:
-        atomic(output, body + "\n" + describe(pending))
+        atomic(output, historical(body) + "\n\n" + describe(pending))
     print("Backup record updated")
 
 

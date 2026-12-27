@@ -37,9 +37,9 @@ def report(source, state, current, previous, reason, data):
     print(json.dumps(result), flush=True)
 
 
-def monitor(source, state, debounce, duration, max_wait=600):
+def monitor(source, state, debounce, duration, max_wait=600, legacy_restic=False):
     cache = state / ("watch-" + scope(str(source))[:16] + ".json")
-    repo = repository()
+    repo = repository() if legacy_restic else None
     end = time.monotonic() + duration if duration else math.inf
     pending = deadline = math.inf
     retries = 0
@@ -137,10 +137,11 @@ def main():
     parser.add_argument("--debounce", type=float, default=120, help="quiet period in seconds")
     parser.add_argument("--max-wait", type=float, default=600, help="maximum batch delay in seconds")
     parser.add_argument("--duration", type=float, default=0, help="seconds, 0 until interrupted")
+    parser.add_argument("--legacy-restic", action="store_true", help="Also compare cached historical snapshot offline")
     args = parser.parse_args()
     if not (0 < args.debounce < math.inf and 0 < args.max_wait < math.inf and 0 <= args.duration < math.inf):
         parser.error("Invalid duration or debounce")
-    monitor(*paths(), args.debounce, args.duration, args.max_wait)
+    monitor(*paths(), args.debounce, args.duration, args.max_wait, args.legacy_restic)
 
 
 if __name__ == "__main__":

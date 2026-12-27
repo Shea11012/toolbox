@@ -109,7 +109,7 @@ class Backup(unittest.TestCase):
         foreign = root / "other"
         shutil.copytree(root / ".local/share/restic/myarch", foreign)
         self.env["BACKUP_REPOSITORY"] = str(foreign)
-        self.cmd("./record.py")
+        self.cmd("./record.py", "--legacy-restic")
         self.assertIn("hostname）：myarch", record.read_text())
         self.cmd("./publish.sh", "--dry-run", fail=True)
         self.cmd("./cleanup.sh", fail=True)
@@ -289,8 +289,8 @@ class Backup(unittest.TestCase):
         restart = self.cmd(*args, "--duration", "0.05")
         self.assertEqual(json.loads(restart)["changes"]["removed"], 1)
 
-    def offline(self):
-        args = ["/usr/bin/python3", "-B", "watch.py", "--duration", "0.02"]
+    def offline(self, *options):
+        args = ["/usr/bin/python3", "-B", "watch.py", "--duration", "0.02", *options]
         with patch.dict(self.env, PATH="/nonexistent", RESTIC_PASSWORD=""):
             return json.loads(self.cmd(*args))["pending"]
 
@@ -313,13 +313,13 @@ class Backup(unittest.TestCase):
         new = self.source / "apps/new"
         other = self.source / "extensions/b"
         new.touch()
-        self.assertEqual(self.offline()["core"]["added"], 1)
+        self.assertEqual(self.offline("--legacy-restic")["core"]["added"], 1)
         other.unlink()
-        self.assertEqual(self.offline()["core"], dict(added=1, modified=1, removed=1, metadata_only=0))
+        self.assertEqual(self.offline("--legacy-restic")["core"], dict(added=1, modified=1, removed=1, metadata_only=0))
         new.unlink()
         edited.write_text("private-value")
         other.write_text("private-value")
-        self.assertEqual(self.offline()["core"], dict(added=0, modified=0, removed=0, metadata_only=2))
+        self.assertEqual(self.offline("--legacy-restic")["core"], dict(added=0, modified=0, removed=0, metadata_only=2))
         edited.write_text("new contents!")
         wrapper.write_text('#!/bin/sh\nif [ "$4" = dump ] && [ "$6" != /apps/a ]; then exit 2; fi\n'
                            'exec /usr/bin/restic "$@"\n')
@@ -340,9 +340,9 @@ class Backup(unittest.TestCase):
         edited.write_text("not successful")
         with patch.dict(self.env, PATH=str(root) + ":" + os.defpath):
             self.cmd("./snapshot.sh", fail=True)
-        self.cmd("./record.py", fail=True)
+        self.cmd("./record.py", "--legacy-restic", fail=True)
         self.assertEqual(updated, json.loads(pending.read_bytes()))
-        self.assertEqual(self.offline()["core"]["modified"], 1)
+        self.assertEqual(self.offline("--legacy-restic")["core"]["modified"], 1)
 
     def test_max_wait(self):
         args = ["python3", "-B", "watch.py", "--debounce", "5", "--max-wait", "0.25", "--duration", "1.4"]
@@ -403,20 +403,20 @@ class Backup(unittest.TestCase):
         with patch.dict(self.env, FIXTURE_HOST="y7000p"):
             self.assertEqual(self.cmd("python3", "-P", "-c", probe).strip(), "file")
         with patch.dict(self.env, BACKUP_PASSWORD_FILE=str(default)):
-            self.cmd("./record.py")
+            self.cmd("./record.py", "--legacy-restic")
             self.cmd("./check.sh")
         with patch.dict(self.env, RESTIC_PASSWORD="fixture-only", BACKUP_PASSWORD_FILE="nonexistent"):
-            self.cmd("./record.py")
+            self.cmd("./record.py", "--legacy-restic")
         with patch.dict(self.env, RESTIC_PASSWORD_FILE=str(default)):
-            self.cmd("./record.py")
+            self.cmd("./record.py", "--legacy-restic")
         # Simulate an executable but failing auto-selected helper, not the user's file.
         with (root / "sitecustomize.py").open("a") as stream:
             stream.write("from pathlib import Path\norig = Path.with_name\n"
                          "Path.with_name = lambda p, n: Path('/usr/bin/false') if n == 'restic-fnox' else orig(p, n)\n")
         self.cmd("./check.sh", fail=True)
-        self.cmd("./record.py", fail=True)
+        self.cmd("./record.py", "--legacy-restic", fail=True)
         with patch.dict(self.env, RESTIC_PASSWORD_COMMAND="/usr/bin/false", BACKUP_PASSWORD_FILE=str(default)):
-            self.cmd("./record.py", fail=True)
+            self.cmd("./record.py", "--legacy-restic", fail=True)
             self.cmd("./check.sh", fail=True)
 
     def test_record(self):
@@ -453,10 +453,10 @@ class Backup(unittest.TestCase):
         subprocess.run(["restic", "-r", self.repo, "backup", "--host", "home-laptop",
                         "apps", "extensions", "secrets"], env=self.env, cwd=self.source,
                        check=True, capture_output=True)
-        self.cmd("./record.py")
+        self.cmd("./record.py", "--legacy-restic")
         self.assertIn("home-laptop\uFF08y7000p\uFF09", (self.source / "backup-record.md").read_text())
         (self.source / "apps/a").write_text("new")
-        self.assertEqual(self.offline()["core"]["modified"], 1)
+        self.assertEqual(self.offline("--legacy-restic")["core"]["modified"], 1)
         self.cmd("./snapshot.sh")
         snaps = json.loads(self.cmd("restic", "-r", self.repo, "snapshots", "--json"))
         by_host = {s["hostname"]: s for s in snaps}

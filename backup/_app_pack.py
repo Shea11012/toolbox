@@ -47,7 +47,7 @@ def name_parents(name):
         yield name
 
 
-def tree(root, prefix):
+def tree(root, prefix, *, allow_empty=False):
     files = {}
     remaining = LIMIT
 
@@ -65,7 +65,7 @@ def tree(root, prefix):
                 remaining -= len(files[name])
 
     visit(safe(root / prefix))
-    require(files)
+    require(files or allow_empty)
     return files
 
 

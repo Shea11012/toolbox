@@ -3,6 +3,7 @@
 import hashlib
 
 import _device
+from _pending import refresh
 from record import write_root
 
 STAGES = {
@@ -24,4 +25,6 @@ def record_run(run, manifest, stage='created', target=None):
     text = (f"## 应用备份（最近一次操作，独立于 restic）\n\n"
             f"- 核对时间：{_device.now()}\n- 归档设备：{manifest['device']}；批次：{run.name}\n"
             f"- 文件：{', '.join(names)}\n- 状态：{STAGES[stage]}；未验证应用导入或解锁。")
-    write_root(source, state, None, app=text)
+    with _device.locked(state, 'pending.lock'):
+        _, pending = refresh(state, source)
+        write_root(source, state, pending, app=text)
