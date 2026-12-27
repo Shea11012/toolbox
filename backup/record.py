@@ -50,7 +50,11 @@ MARK = "<!-- toolbox:watch -->"
 END = "<!-- /toolbox:watch -->"
 
 
-def write_root(source, state, pending, *, body=None, result=None):
+APP = "<!-- toolbox:apps -->"
+APP_END = "<!-- /toolbox:apps -->"
+
+
+def write_root(source, state, pending, *, body=None, result=None, app=None):
     # Lock the directory, not the inode replaced by atomic().
     fd = os.open(source, os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -63,7 +67,7 @@ def write_root(source, state, pending, *, body=None, result=None):
         try:
             info = path.lstat()
         except FileNotFoundError:
-            if body is None:
+            if body is None and app is None:
                 return
             old = ""
         else:
@@ -73,27 +77,32 @@ def write_root(source, state, pending, *, body=None, result=None):
                 old = path.read_bytes().decode()
                 if not (old.startswith("# \u5907\u4EFD\u8BB0\u5F55\n\n- \u68C0\u67E5\u65F6\u95F4\uFF1A") and
                         f"\n- \u672C\u673A\uFF1A{local_device()}\uFF08" in old and
-                        "\n## \u6838\u5FC3\u914D\u7F6E\u4E0E\u654F\u611F\u6570\u636E\uFF08restic\uFF09\n" in old and "\n- \u5FEB\u7167 ID\uFF1A" in old and
-                        "\n## \u672C\u5730\u4E0E\u4E91\u7AEF\n" in old and old.count(MARK) == old.count(END) <= 1 and
+                        (("\n## 核心配置与敏感数据（restic）\n" in old and "\n- 快照 ID：" in old and
+                          "\n## 本地与云端\n" in old) or ("\n- restic：未查询\n" in old and APP in old)) and
+                        old.count(MARK) == old.count(END) <= 1 and
                         (MARK not in old or old.endswith(END + "\n"))):
                     raise ValueError("Unrecognized record")
             except ValueError:
-                if body is None:
+                if body is None and app is None:
                     return
                 raise
         base, marker, tail = old.partition(MARK)
-        if PENDING in base or PENDING_END in base:
-            prefix, _, block = base.partition(PENDING)
-            if base.count(PENDING) != 1 or base.count(PENDING_END) != 1 or not block.endswith(PENDING_END + "\n\n"):
-                if body is None:
+        saved = {}
+        for start, finish in ((PENDING, PENDING_END), (APP, APP_END)):
+            prefix, found, block = base.partition(start)
+            if (base.count(start) != base.count(finish) or base.count(start) > 1 or
+                    (found and not block.endswith(finish + "\n\n"))):
+                if body is None and app is None:
                     return
-                raise ValueError("Unrecognized pending section")
+                raise ValueError("Unrecognized record section")
+            saved[start] = found + block
             base = prefix
         if body is None:
-            body = base if base.endswith("\n\n") else base + "\n"
-        else:
-            body += "\n"
-        body += PENDING + "\n" + describe(pending) + PENDING_END + "\n\n"
+            body = base or (f"# 备份记录\n\n- 检查时间：{now()}\n- 本机：{local_device()}（{HOST}）\n"
+                            "- restic：未查询\n")
+        body = body.rstrip("\n") + "\n\n"
+        body += saved[APP] if app is None else f"{APP}\n{app}\n{APP_END}\n\n"
+        body += saved[PENDING] if pending is None else PENDING + "\n" + describe(pending) + PENDING_END + "\n\n"
         section = marker + tail
         if result is None and report.is_file() and not report.is_symlink():
             result = json.loads(report.read_text())

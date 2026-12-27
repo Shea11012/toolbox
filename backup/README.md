@@ -6,6 +6,50 @@
 
 **只查状态**：只读已有 `backup-record.md` 的授权摘要，分别看各段时间和[三种证据](/home/mxy/workspace-hub/docs/backup.md#三种证据)。`record.py` 会开仓、读源并写状态，`watch.py` 离线但也会读源和写状态；`compare.py` 默认不写基线，但要跨机读文件。均不属于单纯查看报告。
 
+## 应用原生备份试运行（与 restic 并行）
+
+仅手动选择应用，**不修改 restic 的快照范围、保留策略和监听基线**。在 `~/workspace/mxy/toolbox/backup` 运行；须使用本机账号和真实系统主机名，先暂停相关应用的写入。依赖 Linux、Python 3.12+、libzstd、glibc；发布另需 rclone。没有自动上传、应用导入、跨机覆盖或自动删除。
+
+| 选择 | 本次来源 | 产物 |
+| --- | --- | --- |
+| `magpie` | 主动执行 `magpie backup`，保留默认的 Library、模型、供应商密钥和使用历史，不附加订阅登录或额外 Agent 设置。绝不从已有导出、自动 JSON 或 usage/ 挑选，失败不回退 | `magpie.magpie-backup` 与 `magpie.password.age` 成对保留 |
+| `rime` | 本设备 `apps/rime/` | `rime.tar.zst`（未加密，可能含个人词库） |
+| `scriptcat` | `extensions/ScriptCat/` | `scriptcat.tar.zst`（未加密，上传前核对变量与存储内容） |
+| `keepass` | 仅 `secrets/keepassxc/Passwords.kdbx` | `Passwords.kdbx` 原文件，不解锁 |
+
+**Magpie 长期备份**：每次随机生成独立口令，通过 stdin 交给原生 CLI，并用 age 同时加密给两台电脑。口令密文内绑定批次名与原生文件摘要；创建时做本机解密核对。不设长期口令，不调用 fnox，不变更 restic。现有本机身份 `~/.envs/fnox-age.key`（0600）不得跨机复制；保留独立恢复材料。两台机器都丢失身份且没有可用的独立恢复材料时，归档无法解锁。
+
+首次核实 hc 对端主机身份、账号及相同的 Toolbox 路径后，从 myarch 运行 `python3 -B magpie_pair.py pin-both --to y7000p --apply`，两端仅固定公钥清单 `~/.config/toolbox/magpie-recipients.json`（0600），已有不同值则停止。仅在本机固定用 `pin` 替代 `pin-both`。公钥清单不入仓库；换钥需另行核准并保留旧身份供旧批次恢复。此后本机创建归档不要求对端在线。先确认两端 age 和 Magpie CLI 兼容，升级后复验。
+
+```bash
+# 不带 --apply 只列选择，不取密、打包、联网或写记录。可只选其中一项。
+python3 -B apps.py create magpie rime scriptcat keepass
+# 本地生成；只在成功时用标准输出返回的确切目录，不按 mtime 找“最新”。
+run=$(python3 -B apps.py create magpie rime scriptcat keepass --apply) || exit 1
+python3 -B apps.py verify "$run"
+# 仅文件恢复；目标须不存在，父目录须存在，放在源和状态目录外。
+python3 -B apps.py restore "$run" "$HOME/Documents/app-recovery" --apply
+```
+
+每批次在本机状态目录 `apps/<设备>-<UTC 时间>-<随机后缀>/`，含 `manifest.json` 和所选文件。压缩包只收普通单链接文件，不保存空目录、mtime 或原权限；单树最多 2 万个文件、展开的 tar 限 128 MiB，单个原生文件限 1 GiB，在内存中验证。文件恢复到对应相对路径，文件 0600，目录 0700。备份时校验路径和内容、隔离恢复并复扫静态源，成功后发布本地批次。失败先检查批次和记录，勿把旧包当成本次产物。文件恢复不导入应用，摘要匹配不代表已成功解密或可用。
+
+**恢复 Magpie**：从完整批次目录（不是解包后的目录）运行 `python3 -B apps.py check-magpie "$run" --source-device myarch`，在任一端验证批次和口令解密；来源按实际创建端填写。导入必须另获授权、确认接收端改动和回退点，使用 `python3 -B apps.py import-magpie "$run" --source-device myarch --manifest-sha256 "$trusted_digest" --apply`。摘要取自源机独立保存的 `apps_created` 记录，不能从下载件自证。导入后核验 Library 与 Agent。v1 独立旧导出仅支持文件恢复，仍需原口令。
+
+**临时同步，不代替归档**：在有目标 hc 注册的源端运行 `python3 -B magpie_pair.py sync --to y7000p` 默认只预览。核实两端状态、保存目标端可用回退点、另获明确覆盖授权后才追加 `--apply --confirm-replace y7000p`。两端脚本路径须一致。一次性口令和原生密文通过受信任的 hc 非终端标准输入发送，不经参数或日志；只在私有临时目录中落地密文，不保留口令。接收端会修改现有配置，运行 `magpie restore`、`magpie library sync`、`magpie ls`。超时或中断时先检查目标，不能推断未导入，也不要盲目重试。
+
+**上传与回读分开授权**。`app_cloud.py` 只接受本机原始批次及对应创建记录，固定目标 `alist:/baidu/backup/apps/<设备>/<批次>/`。y7000p 须显式提供 OpenList URL（见下文）。上传时先传所选产物、最后清单，使用 `copyto --immutable`。含未加密压缩包的批次还须确认明文风险并追加 `--allow-plaintext`。不联网的预览不验证远端可达性。
+
+```bash
+python3 -B app_cloud.py upload "$run"                  # 仅预览
+python3 -B app_cloud.py upload "$run" --apply          # 仅适用于无明文批次
+# 获准且确认转存完成后，逐项回读，对照本地清单并执行隔离文件恢复
+python3 -B app_cloud.py readback "$run" --apply
+```
+
+每次完成本地创建、请求上传和回读分别更新本机 `backup-record.md` 的独立摘要和设备历史。既有 restic 待处理数字仍相对原快照，不因新批次成功而清零。应用包尚无自动轮换；保留本地批次与创建证据供回读。灾难恢复时可将完整批次下载到独立私有目录，保留批次名，在原设备身份下用 `apps.py verify/restore`；另从可信记录比对清单摘要，勿把同处下载的清单当作来源证明。
+
+**应用批次保留**：`python3 -B app_retention.py` 离线预览本机；`--scope cloud` 只依据当前目标的历史回读，不实时列云端、不执行云端删除。Magpie、Rime、ScriptCat 各留最近 2 份；KeePass 留最近 10 份与最近 6 个有记录的 UTC 月份各最新版本的并集。混合批次按并集整批保留，建议 KeePass 单独成批。已发生云端操作的本地原件受保护，避免破坏回读依据。仅从未传输的合格本地批次可在两端独立恢复验证、明确逐批授权后按 `--help` 指定批次和预览 ID 清理。没有自动过期或批量清理。
+
 ## 文件与职责
 
 | 文件 | 作用 |
