@@ -87,7 +87,3 @@ services:
           propagation: rslave
       - /home/mxy/Videos/heiheihei:/media/heiheihei
     restart: unless-stopped
-
-volumes:
-  cpa-data:
-  cpa-manager-plus-data:

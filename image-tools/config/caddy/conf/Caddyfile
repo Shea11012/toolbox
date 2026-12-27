@@ -53,22 +53,20 @@
 		}
 	}
 
-	@cpa path /cpa /cpa/*
-	handle @cpa {
-		uri strip_prefix /cpa
-		redir http://{host}:18317{uri} 302
-	}
-
-	@gpt-load path /gpt-load /gpt-load/*
-	handle @gpt-load {
-		uri strip_prefix /gpt-load
-		redir http://{host}:3001{uri} 302
+	@vdf_web path /vdf-web /vdf-web/*
+	handle @vdf_web {
+		route {
+			uri strip_prefix /vdf-web
+			redir http://127.0.0.1:8081{uri} 302
+		}
 	}
 
 	@openlist path /openlist /openlist/*
 	handle @openlist {
-		uri strip_prefix /openlist
-		redir http://{host}:5244{uri} 302
+		route {
+			uri strip_prefix /openlist
+			redir http://{host}:5244{uri} 302
+		}
 	}
 	handle /sub-store {
 		header Cache-Control no-store
