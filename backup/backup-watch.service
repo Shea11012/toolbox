@@ -1,0 +1,22 @@
+[Unit]
+Description=Offline backup status monitor (inotify)
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 -EsB %h/workspace/mxy/toolbox/backup/watch.py
+Restart=on-failure
+RestartSec=30s
+UMask=0077
+NoNewPrivileges=yes
+SystemCallFilter=~@network-io
+SystemCallErrorNumber=EPERM
+ProtectSystem=strict
+StateDirectory=restic-backup
+StateDirectoryMode=0700
+# write_root creates a sibling temporary file and atomically renames it.
+ReadWritePaths=%h/Documents/backup
+InaccessiblePaths=-%h/.envs -%h/.config/fnox -%h/.config/age -%h/.config/rclone
+UnsetEnvironment=RESTIC_PASSWORD RESTIC_PASSWORD_COMMAND RESTIC_PASSWORD_FILE BACKUP_PASSWORD_FILE BACKUP_SOURCE_ROOT BACKUP_STATE_DIR
+
+[Install]
+WantedBy=default.target

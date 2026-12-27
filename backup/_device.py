@@ -12,9 +12,12 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 
-HOSTS = {"myarch": "myarch", "home-laptop": "y7000p", "y7000p": "y7000p"}
+DEVICES = ("myarch", "y7000p")
+# Legacy hostnames identify stored snapshots, never a running machine.
+HOSTS = {name: name for name in DEVICES}
+HOSTS["home-laptop"] = "y7000p"
 HOST = socket.gethostname()
-DEVICE = HOSTS.get(HOST)
+DEVICE = HOST if HOST in DEVICES else None
 HOME = Path.home()
 SOURCE = Path(os.getenv("BACKUP_SOURCE_ROOT") or HOME / "Documents/backup")
 DATA = Path(os.getenv("XDG_DATA_HOME") or HOME / ".local/share")
@@ -39,7 +42,7 @@ def remote_dir():
 def check_remote(remote):
     if not re.fullmatch(r"[A-Za-z0-9_.-]+:/?(?:[A-Za-z0-9_-]+/)*" + local_device(), remote):
         raise ValueError("Expected remote path ending in this device")
-    if any(part in HOSTS and HOSTS[part] != DEVICE for part in remote.split(':')[1].split('/')):
+    if any(part in HOSTS and part != DEVICE for part in remote.split(':')[1].split('/')):
         raise ValueError("Foreign device path")
 
 
@@ -53,7 +56,7 @@ def check_paths(source, repo, state):
     source, repo, state = (p.expanduser().resolve() for p in (source, repo, state))
     if any(a.is_relative_to(b) for a, b in ((repo, source), (state, source), (state, repo), (repo, state))):
         raise ValueError("Unsafe backup paths")
-    if any(HOSTS.get(p.name, local_device()) != DEVICE for p in (repo, state)):
+    if any(p.name in HOSTS and p.name != DEVICE for p in (repo, state)):
         raise ValueError("Foreign device directory")
     if (state / "exports").is_symlink() or history(state).is_symlink():
         raise ValueError("Unsafe state directory")

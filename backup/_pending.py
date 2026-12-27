@@ -7,10 +7,13 @@ import re
 import stat
 import subprocess
 import tarfile
+import zipfile
+import zlib
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
+from _books import matches_archive, sha256_file
 from _device import (DATA, HOST, HOSTS, atomic, configure_auth, event, local_device, locked, now, scope,
                      state_dir, target_id)
 from _scan import ROOTS, ignored, scan
@@ -165,6 +168,49 @@ def local_digest(fd, name, info):
     return digest
 
 
+BOOKS = Path("resources/books")
+ARCHIVES = Path.home() / "Documents/backup-archives/books"
+SUFFIXES = (".zip", ".zip.manifest.tsv", ".zip.sha256")
+
+
+def package_stamp(parts):
+    stamps = []
+    for path in parts:
+        info = path.lstat()
+        if path.resolve() != path or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError("Unsafe course package")
+        stamps.append([info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns])
+    return stamps
+
+
+def package_proof(folder, files, cache, digests, previous):
+    # Build names only from the local scan, never open paths supplied by a ZIP or TSV.
+    if not files or any(k not in cache or not stat.S_ISREG(cache[k][0][-1]) for k in files.values()):
+        return None
+    members = {p.relative_to(folder.parent).as_posix(): (cache[k][0][1], cache[k][1])
+               for p, k in sorted(files.items())}
+    if any(any(c in name for c in "\r\n\t\\") for name in members):
+        return None
+    manifest = ("path\tbytes\tsha256\n" + "".join(
+        f"{name}\t{size}\t{digest}\n" for name, (size, digest) in members.items())).encode()
+    base = ARCHIVES / folder.relative_to(BOOKS)
+    parts = [Path(str(base) + suffix) for suffix in SUFFIXES]
+    archive, sidecar, checksum = parts
+    expected = f"{digests[0]}  {archive.name}\n".encode()
+    if hashlib.sha256(manifest).hexdigest() != digests[1] or hashlib.sha256(expected).hexdigest() != digests[2]:
+        return None
+    stamp = package_stamp(parts)
+    proof = [digests, stamp]
+    if proof == previous:
+        return proof
+    if (stamp[1][2] == len(manifest) and sidecar.read_bytes() == manifest and
+            stamp[2][2] == len(expected) and checksum.read_bytes() == expected and
+            sha256_file(archive) == digests[0] and matches_archive(archive, manifest, members) and
+            package_stamp(parts) == stamp):
+        return proof
+    return None
+
+
 def refresh(state, source, repo, *, snap=None, watch=None):
     path = state / "pending.json"
     data = load(path, source=scope(str(source)), repository=scope(str(repo)))
@@ -179,16 +225,46 @@ def refresh(state, source, repo, *, snap=None, watch=None):
     _, manifest = verified_manifest(state, source)
     verified = manifest.get("files", {})
     cache = {}
+    packaged = {k: v["digest"] for k, v in verified.items() if v["group"] == "resources" and v["packaged"]}
+    courses = {}
 
-    def observe(key, meta, fd, name, info):
-        if key not in baseline and key not in verified:
+    def visit(folder):
+        if watch:
+            watch(folder)
+        if packaged and BOOKS in folder.parents:
+            keys = [path_id(str(folder) + suffix) for suffix in SUFFIXES]
+            if all(k in packaged for k in keys):
+                courses[folder] = (keys, {})
+
+    def observe(key, meta, fd, rel, info):
+        member = False
+        if courses and BOOKS in rel.parents:
+            for parent in rel.parents:
+                if parent in courses:
+                    courses[parent][1][rel] = key
+                    member = True
+        if not member and key not in baseline and key not in verified:
+            return
+        if member and info.st_nlink != 1:
             return
         cached = data.get("cache", {}).get(key)
-        digest = cached[1] if cached and cached[0] == meta else local_digest(fd, name, info)
+        digest = cached[1] if cached and cached[0] == meta else local_digest(fd, rel.name, info)
         if digest is not None:
             cache[key] = [meta, digest]
 
-    current = scan(source, watch=watch, observe=observe)
+    current = scan(source, watch=visit, observe=observe)
+    covered, matched, proofs = set(), set(), {}
+    for folder, (keys, files) in courses.items():
+        try:
+            proof = package_proof(folder, files, cache, [packaged[k] for k in keys],
+                                  data.get("packages", {}).get(keys[0]))
+        except (OSError, ValueError, RuntimeError, EOFError, zipfile.BadZipFile, zlib.error):
+            proof = None  # Missing, unsafe or corrupt packages must not stop the monitor.
+        if proof:
+            matched.update(keys)
+            covered.update(files.values())
+            proofs[keys[0]] = proof
+    data["packages"] = proofs
     core = {k for k, v in current.items() if v[0] in CORE and
             (stat.S_ISREG(v[-1]) or stat.S_ISLNK(v[-1]))}
     summary = {"core": None}
@@ -201,10 +277,18 @@ def refresh(state, source, repo, *, snap=None, watch=None):
     for group in ROOTS[3:]:
         local = {k for k, v in current.items() if v[0] == group}
         known = {k for k, v in verified.items() if v["group"] == group and not v["packaged"]}
-        common = known & local & cache.keys()
-        summary[group] = dict(status="partial" if known else "unknown", unknown=len(local - common),
-                              compared=len(common), removed=len(known - local),
-                              modified=sum(cache[k][1] != verified[k]["digest"] for k in common))
+        direct = known & local & cache.keys()
+        packed = covered if group == "resources" else set()
+        stale = group == "resources" and matched != packaged.keys()
+        common = direct | packed
+        unknown = local - common
+        removed = known - local
+        status = "unknown"
+        if known or packed or stale:
+            status = "partial" if unknown or removed or stale else "complete"
+        summary[group] = dict(status=status, unknown=len(unknown), compared=len(common), removed=len(removed),
+                              modified=sum(cache[k][1] != verified[k]["digest"] for k in direct),
+                              packaged=len(packed), package_stale=stale)
     data.update(checked_at=now(), summary=summary, cache=cache, target=manifest["target"])
     atomic(path, json.dumps(data))
     return current, data
@@ -219,9 +303,11 @@ def describe(data):
     lines = ["## 本机待处理", "", f"- 核对时间：{data['checked_at']}", "- 核心配置与敏感数据：" + text]
     for group in ROOTS[3:]:
         info = summary[group]
-        status = "未知（无可比回读清单）" if info["status"] == "unknown" else (
-            f"部分（历史回读清单）：可比 {info['compared']}，内容修改 {info['modified']}，本地缺失 {info['removed']}")
-        lines.append(f"- {group}：{status}，未核对 {info['unknown']}")
+        status = {"unknown": "未知（无可比回读清单）", "partial": "部分", "complete": "完整"}[info["status"]]
+        lines.append(f"- {group}：{status}（历史回读覆盖），可比 {info['compared']}，其中课程包覆盖 {info['packaged']}，"
+                     f"内容修改 {info['modified']}，本地缺失 {info['removed']}，未核对 {info['unknown']}")
+        if info["package_stale"]:
+            lines.append("  - 课程包证据不全或已过期：核对源与包，必要时重新打包并逐件回读验证。")
     return "\n".join(lines + ["- 仅据本机保存的证据，未实时验证云端或对端，需手动核对。", ""])
 
 
@@ -230,6 +316,9 @@ def create_snapshot(source, repo, *tags):
     configure_auth()
     args = ["restic", "--repo", repo, "backup", "--json", "--host", HOST,
             "--exclude", "backup-record.md", "--tag", "toolkit-backup"]
+    if local_device() == "y7000p":
+        # snapshot.sh has verified ownership; the hostname changed, not the source.
+        args.extend(["--group-by", "paths"])
     for tag in tags:
         args.extend(["--tag", tag])
     ident = None

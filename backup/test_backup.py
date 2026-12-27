@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -58,7 +59,7 @@ class Backup(unittest.TestCase):
         archive, = self.exports.glob("myarch-*.tar")
         # Simulated devices share a fixture tree, not their root reports.
         (self.source / "backup-record.md").unlink()
-        self.env["FIXTURE_HOST"] = "home-laptop"
+        self.env["FIXTURE_HOST"] = "y7000p"
         self.cmd("./snapshot.sh", "--init")
         self.assertTrue((root / ".local/share/restic/y7000p/config").exists())
         self.cmd("./publish.sh", "--dry-run")
@@ -83,7 +84,7 @@ class Backup(unittest.TestCase):
         self.cmd("./record.py", "--cloud")
         record = self.source / "backup-record.md"
         text = record.read_text()
-        for token in ("检查时间", "本机：y7000p", "hostname）：home-laptop", "变更来源：未知",
+        for token in ("检查时间", "本机：y7000p", "hostname）：y7000p", "变更来源：未知",
                       "上传请求：已完成", "回读恢复验证：未验证"):
             self.assertIn(token, text)
         remote.write_bytes(b"corrupt")
@@ -119,13 +120,59 @@ class Backup(unittest.TestCase):
         self.cmd("./cleanup.sh", "--apply", fail=True)
         self.cmd("./upload.py", "--apply", fail=True)
 
+    def test_migration(self):
+        root = Path(self.env["HOME"])
+        state = root / "state"
+        state.mkdir()
+        old_dir = "/home/mxy/.local/opt/personal-backup"
+        args = ["python3", "-B", "compare.py"]
+        migrate = [*args, "--migrate-baselines-from", old_dir]
+        legacy = {}
+        for keepass in (False, True):
+            key = hashlib.sha256(f"{self.source}\0{old_dir}{keepass}".encode()).hexdigest()[:16]
+            path = state / f"baseline-y7000p-{key}.json"
+            raw = json.dumps(dict(version=1, device="myarch", keepass=keepass,
+                                  checked_at="2026-01-01T00:00:00+08:00", files={"a" * 64: "b" * 64})).encode()
+            path.write_bytes(raw)
+            legacy[path] = raw
+        path.write_bytes(b"{}")
+        self.cmd(*migrate, fail=True)
+        self.assertEqual(set(state.iterdir()), set(legacy))
+        path.write_bytes(raw)
+        fake = root / "hc"
+        fake.write_text('#!/bin/sh\nshift 5\nexport FIXTURE_HOST=y7000p\nexec "$@"\n')
+        fake.chmod(0o700)
+        self.env["PATH"] = str(root) + ":" + os.defpath
+        self.assertTrue(json.loads(self.cmd(*args, "--peer-dir", old_dir))["first"])
+        self.assertEqual(set(state.iterdir()), set(legacy))
+        with patch.dict(self.env, PATH="/nonexistent"):
+            self.cmd("/usr/bin/python3", *migrate[1:])
+        copies = {p: p.read_bytes() for p in state.iterdir() if p not in legacy}
+        self.assertCountEqual(copies.values(), legacy.values())
+        before = {p: p.stat().st_mtime_ns for p in state.iterdir()}
+        self.cmd(*migrate)
+        for flags in ([], ["--keepass"]):
+            result = json.loads(self.cmd(*args, "--peer-dir", "/new", *flags))
+            self.assertFalse(result["first"])
+            self.assertEqual(result["changes"]["\u53CC\u7AEF\u540C\u53D8"], 4)
+        other = root / "other-source"
+        shutil.copytree(self.source, other)
+        with patch.dict(self.env, BACKUP_SOURCE_ROOT=str(other)):
+            self.assertTrue(json.loads(self.cmd(*args))["first"])
+        self.assertEqual(before, {p: p.stat().st_mtime_ns for p in state.iterdir()})
+        conflict, = [p for p, v in copies.items() if json.loads(v)["keepass"]]
+        conflict.write_bytes(copies[conflict].replace(b"2026", b"2025"))
+        self.cmd(*migrate, fail=True)
+        self.assertIn(b"2025", conflict.read_bytes())
+        self.assertEqual(legacy, {p: p.read_bytes() for p in legacy})
+
     def test_compare(self):
         root = Path(self.env["HOME"])
         other = root / "peer"
         shutil.copytree(self.source, other)
         fake = root / "hc"
         fake.write_text('#!/bin/sh\n[ "$1 $2 $3 $4" = "exec --on y7000p --cwd" ] || exit 2\n'
-                        'cd "$5" || exit 2\nshift 5\nexport FIXTURE_HOST=home-laptop BACKUP_SOURCE_ROOT="$HOME/peer"\n'
+                        'cd "$5" || exit 2\nshift 5\nexport FIXTURE_HOST=y7000p BACKUP_SOURCE_ROOT="$HOME/peer"\n'
                         'exec "$@"\n')
         fake.chmod(0o700)
         self.env["PATH"] = str(root) + ":" + os.defpath
@@ -171,7 +218,8 @@ class Backup(unittest.TestCase):
                 return [1], [], []
             return [], [], []
 
-        with (patch("_device.DEVICE", "myarch"), patch.object(watch.select, "select", ready),
+        with (patch("_device.DEVICE", "myarch"), patch.object(watch, "ARCHIVES", self.source.parent / "archives"),
+              patch.object(watch.select, "select", ready),
               patch.object(watch.os, "read", return_value=watch.EVENT.pack(-1, watch.OVERFLOW, 0, 0)),
               patch("builtins.print")):
             watch.monitor(self.source, state, 120, 2)
@@ -180,7 +228,7 @@ class Backup(unittest.TestCase):
         self.assertEqual(last["changes"]["added"], 1)
 
     def test_first_watch(self):
-        self.env["FIXTURE_HOST"] = "home-laptop"
+        self.env["FIXTURE_HOST"] = "y7000p"
         self.env.pop("BACKUP_REPOSITORY")
         repo = Path(self.env["HOME"]) / ".local/share/restic/y7000p"
         repo.parent.mkdir(parents=True, exist_ok=True)
@@ -352,7 +400,7 @@ class Backup(unittest.TestCase):
                  "ctx2=patch('pathlib.Path.is_file',return_value=True); ctx2.start(); "
                  "d.configure_auth(); print(os.environ.get('RESTIC_PASSWORD_COMMAND', 'file'))")
         self.assertEqual(self.cmd("python3", "-P", "-c", probe).strip(), str(root / "restic-fnox"))
-        with patch.dict(self.env, FIXTURE_HOST="home-laptop"):
+        with patch.dict(self.env, FIXTURE_HOST="y7000p"):
             self.assertEqual(self.cmd("python3", "-P", "-c", probe).strip(), "file")
         with patch.dict(self.env, BACKUP_PASSWORD_FILE=str(default)):
             self.cmd("./record.py")
@@ -395,6 +443,125 @@ class Backup(unittest.TestCase):
         self.assertNotIn(str(self.source.parent), text)
         self.assertEqual(log.stat().st_mode & 0o777, 0o600)
         self.cmd("./record.py", "--output", self.source / "notes/leak", fail=True)
+
+    def test_historical_hostname(self):
+        with patch.dict(self.env, FIXTURE_HOST="home-laptop", BACKUP_DEVICE="y7000p"):
+            self.cmd("python3", "_device.py", fail=True)
+            self.cmd("python3", "watch.py", "--duration", "0.01", fail=True)
+        self.env["FIXTURE_HOST"] = "y7000p"
+        self.cmd("restic", "-r", self.repo, "init")
+        subprocess.run(["restic", "-r", self.repo, "backup", "--host", "home-laptop",
+                        "apps", "extensions", "secrets"], env=self.env, cwd=self.source,
+                       check=True, capture_output=True)
+        self.cmd("./record.py")
+        self.assertIn("home-laptop\uFF08y7000p\uFF09", (self.source / "backup-record.md").read_text())
+        (self.source / "apps/a").write_text("new")
+        self.assertEqual(self.offline()["core"]["modified"], 1)
+        self.cmd("./snapshot.sh")
+        snaps = json.loads(self.cmd("restic", "-r", self.repo, "snapshots", "--json"))
+        by_host = {s["hostname"]: s for s in snaps}
+        self.assertEqual(by_host["y7000p"]["parent"], by_host["home-laptop"]["id"])
+        self.cmd("python3", "retention.py", "owner", self.repo)
+        with patch.dict(self.env, FIXTURE_HOST="myarch"):
+            self.cmd("python3", "retention.py", "owner", self.repo, fail=True)
+
+    def test_course_coverage(self):
+        course = "\u8D44\u6599/\u8BFE\u7A0B/\u7B2C\u4E00\u8BFE"
+        rel = Path("resources/books") / course
+        folder = self.source / rel
+        (folder / "sub").mkdir(parents=True)
+        for i in range(45):
+            (folder / "sub" / f"{i}.pdf").write_text("one")
+        lesson = folder / "sub/0.pdf"
+        self.cmd("./snapshot.sh", "--init")
+        self.cmd("./pack-books.py", course)
+        self.cmd("./upload.py", "--apply")
+        self.cmd("./upload.py", "--verify", "notes/n.md")
+        parts = [str(rel) + ext for ext in (".zip", ".zip.manifest.tsv", ".zip.sha256")]
+        for part in parts[:2]:
+            self.cmd("./upload.py", "--verify", part)
+        partial = self.offline()["resources"]
+        self.assertEqual((partial["status"], partial["unknown"], partial["compared"]), ("partial", 45, 0))
+        self.cmd("./upload.py", "--verify", parts[2])
+        log = self.source / "backup-record.md"
+        inode = log.stat().st_ino
+        full = self.offline()
+        self.assertNotEqual(log.stat().st_ino, inode)
+        self.assertEqual(full["notes"]["status"], "complete")
+        resources = full["resources"]
+        self.assertEqual((resources["status"], resources["compared"], resources["packaged"],
+                          resources["unknown"]), ("complete", 45, 45, 0))
+        self.assertIn("resources\uFF1A\u5B8C\u6574", log.read_text())
+        self.assertNotIn(course, log.read_text())
+        self.assertEqual(full, self.offline())
+
+        def stale(count):
+            result = self.offline()["resources"]
+            self.assertEqual(result["status"], "partial")
+            self.assertEqual((result["packaged"], result["unknown"]), (0, count))
+            self.assertTrue(result["package_stale"])
+            self.assertIn("\u91CD\u65B0\u6253\u5305", log.read_text())
+
+        stamp = lesson.stat().st_mtime_ns
+        lesson.write_text("two")
+        os.utime(lesson, ns=(stamp, stamp))
+        stale(45)
+        lesson.unlink()
+        stale(44)
+        lesson.write_text("one")
+        extra = folder / "new.pdf"
+        extra.touch()
+        stale(46)
+        extra.unlink()
+        self.assertEqual(full, self.offline())
+        archive = self.source.parent / "backup-archives/books" / (course + ".zip")
+        with subprocess.Popen(["/usr/bin/python3", "-B", "watch.py", "--debounce", "0.05", "--duration", "1"],
+                              cwd=HERE, env=self.env, stdout=subprocess.PIPE, text=True) as proc:
+            self.assertEqual(json.loads(proc.stdout.readline())["pending"], full)
+            sidecar = Path(str(archive) + ".manifest.tsv")
+            original = sidecar.read_bytes()
+            sidecar.write_bytes(b"bad")
+            output, _ = proc.communicate(timeout=5)
+            changed = json.loads(output)
+            self.assertTrue(changed["pending"]["resources"]["package_stale"])
+            self.assertFalse(any(changed["changes"].values()))
+            sidecar.write_bytes(original)
+        for suffix in (".manifest.tsv", ".sha256", ""):
+            part = Path(str(archive) + suffix)
+            good = part.read_bytes()
+            part.write_bytes(b"bad")
+            stale(45)
+            part.write_bytes(good)
+        with patch.dict(self.env, RCLONE_CONFIG_ALIST_URL="http://fixture.invalid"):
+            self.assertEqual(self.offline()["resources"]["status"], "unknown")
+        self.assertEqual(full, self.offline())
+        # One prior direct readback overlaps a package member, not a 46th source.
+        evidence, = self.exports.parent.glob("verified-*.json")
+        raw = evidence.read_bytes()
+        history = json.loads(raw)
+        key = hashlib.sha256(str(lesson.relative_to(self.source)).encode()).hexdigest()
+        history["files"][key] = dict(group="resources", digest=hashlib.sha256(b"one").hexdigest(), packaged=False)
+        evidence.write_text(json.dumps(history))
+        self.assertEqual(self.offline(), full)
+        lesson.write_bytes(b"two")
+        changed = self.offline()["resources"]
+        self.assertEqual((changed["modified"], changed["unknown"]), (1, 44))
+        lesson.write_bytes(b"one")
+        evidence.write_bytes(raw)
+        # Even matching object digests cannot vouch for ZIP bytes inconsistent with the TSV.
+        with zipfile.ZipFile(archive) as bundle:
+            contents = {name: bundle.read(name) for name in bundle.namelist()}
+        contents["\u7B2C\u4E00\u8BFE/sub/0.pdf"] = b"two"
+        with zipfile.ZipFile(archive, "w") as bundle:
+            for name, body in contents.items():
+                bundle.writestr(name, body)
+        checksum = Path(str(archive) + ".sha256")
+        checksum.write_text(f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n")
+        data = json.loads(raw)
+        for part, local in ((parts[0], archive), (parts[2], checksum)):
+            data["files"][hashlib.sha256(part.encode()).hexdigest()]["digest"] = hashlib.sha256(local.read_bytes()).hexdigest()
+        evidence.write_text(json.dumps(data))
+        stale(45)
 
     def test_upload(self):
         course = "计算机/课程与面试/业务开发算法"

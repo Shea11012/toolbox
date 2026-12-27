@@ -1,6 +1,7 @@
 """Shared ZIP manifest and integrity checks."""
 
 import hashlib
+import stat
 import sys
 import zipfile
 from pathlib import Path
@@ -38,18 +39,27 @@ def compress_type(path: Path) -> tuple[int, int | None]:
     return zipfile.ZIP_DEFLATED, 6
 
 
-def verify_archive(archive: Path, root_name: str, manifest: bytes, files: list[tuple[Path, str]]) -> None:
+def matches_archive(archive, manifest, members):
     with zipfile.ZipFile(archive) as bundle:
-        expected = {f"{root_name}/{relative}" for _, relative in files} | {"MANIFEST.tsv"}
+        expected = set(members) | {"MANIFEST.tsv"}
         if len(bundle.namelist()) != len(expected) or set(bundle.namelist()) != expected:
-            fail("Unexpected ZIP members")
-        if bundle.read("MANIFEST.tsv") != manifest:
-            fail("Embedded manifest differs from sidecar manifest")
-        for source, relative in files:
-            name = f"{root_name}/{relative}"
-            with bundle.open(name) as packed:
-                digest = hashlib.sha256()
-                for block in iter(lambda: packed.read(1024 * 1024), b""):
-                    digest.update(block)
-                if digest.hexdigest() != sha256_file(source):
-                    fail(f"Packed content differs from source: {name}")
+            return False
+        for entry in bundle.infolist():
+            mode = entry.external_attr >> 16
+            if stat.S_IFMT(mode) and not stat.S_ISREG(mode):
+                return False
+            if entry.filename == "MANIFEST.tsv":
+                if entry.file_size != len(manifest) or bundle.read(entry) != manifest:
+                    return False
+            else:
+                size, digest = members[entry.filename]
+                with bundle.open(entry) as packed:
+                    if size != entry.file_size or hashlib.file_digest(packed, "sha256").hexdigest() != digest:
+                        return False
+        return True
+
+
+def verify_archive(archive: Path, root_name: str, manifest: bytes, files: list[tuple[Path, str]]) -> None:
+    members = {f"{root_name}/{rel}": (path.stat().st_size, sha256_file(path)) for path, rel in files}
+    if not matches_archive(archive, manifest, members):
+        fail("Unexpected ZIP members, manifest or content")

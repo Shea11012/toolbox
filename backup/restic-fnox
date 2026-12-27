@@ -30,7 +30,8 @@ def main():
     os.umask(0o077)
     os.chdir('/')
     home = Path.home()
-    device = {'myarch': 'myarch', 'home-laptop': 'y7000p', 'y7000p': 'y7000p'}[socket.gethostname()]
+    device = socket.gethostname()
+    require(device in ('myarch', 'y7000p'))
     directory = home / '.config/fnox' / ('restic-' + device)
     key = home / '.envs/fnox-age.key'
     cfg = directory / 'fnox.toml'

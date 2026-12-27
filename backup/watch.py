@@ -13,7 +13,7 @@ from collections import Counter
 from pathlib import Path
 
 from _device import atomic, event, local_device, locked, now, scope
-from _pending import refresh, repository
+from _pending import ARCHIVES, SUFFIXES, refresh, repository
 from record import write_root
 from _scan import ROOTS, ignored, paths, scan
 
@@ -59,6 +59,13 @@ def monitor(source, state, debounce, duration, max_wait=600):
 
         try:
             try:
+                # These files live outside the source. Watch directories to catch atomic replacements.
+                if local_device() == "myarch":
+                    state.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    add(state.absolute())
+                    if ARCHIVES.is_dir() and ARCHIVES.resolve() == ARCHIVES:
+                        for folder, _, _, _ in os.fwalk(ARCHIVES):
+                            add(Path(folder))
                 if reason == "rearm":
                     scan(source, watch=add)
                 else:
@@ -103,8 +110,14 @@ def monitor(source, state, debounce, duration, max_wait=600):
                         break
                     if mask & IGNORED or wd not in watched:
                         continue
-                    rel = watched[wd] / name
-                    if rel != Path(".") and ignored(rel):
+                    parent = watched[wd]
+                    if parent.is_absolute():
+                        if parent == state.absolute():
+                            if not (name.startswith("verified-") and name.endswith(".json")):
+                                continue  # ignore our own status, locks and history
+                        elif name and not (mask & ISDIR or name.endswith(SUFFIXES)):
+                            continue
+                    elif (parent / name) != Path(".") and ignored(parent / name):
                         continue
                     received = time.monotonic()
                     deadline = min(deadline, received + max_wait)

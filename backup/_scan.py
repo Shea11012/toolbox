@@ -63,7 +63,7 @@ def scan(source, *, compare=False, keepass=False, watch=None, observe=None):
                 result[key] = [rel.parts[0], info.st_size, info.st_mtime_ns, info.st_ctime_ns,
                                info.st_dev, info.st_ino, info.st_mode]
                 if observe:
-                    observe(key, result[key], fd, name, info)
+                    observe(key, result[key], fd, rel, info)
             elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
                 if rel.parts[0] == "secrets" and rel != VAULT:
                     continue
