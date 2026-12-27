@@ -1,0 +1,92 @@
+#!/usr/bin/python3 -I
+"""Device-local restic password command. --setup imports the existing file once."""
+import os
+import socket
+import stat
+import subprocess as sp
+import sys
+import tempfile
+import tomllib
+from pathlib import Path
+
+
+def require(condition):
+    if not condition:
+        raise ValueError('precondition failed')
+
+
+def private(path):
+    s = path.lstat()
+    require(stat.S_ISREG(s.st_mode) and s.st_uid == os.getuid() and s.st_nlink == 1
+            and stat.S_IMODE(s.st_mode) == 0o600 and s.st_size > 0)
+
+
+def run(cmd, env, **kwargs):
+    return sp.run(cmd, env=env, check=True, stdout=sp.PIPE, stderr=sp.DEVNULL,
+                  timeout=20, **kwargs).stdout
+
+
+def main():
+    os.umask(0o077)
+    os.chdir('/')
+    home = Path.home()
+    device = {'myarch': 'myarch', 'home-laptop': 'y7000p', 'y7000p': 'y7000p'}[socket.gethostname()]
+    directory = home / '.config/fnox' / ('restic-' + device)
+    key = home / '.envs/fnox-age.key'
+    cfg = directory / 'fnox.toml'
+    old = key.with_name('restic-password.txt')
+    setup = sys.argv[1:] == ['--setup']
+    if not setup:
+        require(len(sys.argv) == 1 and not sys.stdout.isatty() and
+                Path(f'/proc/{os.getppid()}/exe').resolve(strict=True) == Path('/usr/bin/restic'))
+    require(home.is_absolute() and directory.resolve() == directory and key.parent.resolve() == key.parent)
+    env = dict(PATH='/usr/bin', HOME=str(home), MISE_OFFLINE='1')
+    binary = Path(run(['/usr/bin/mise', 'which', 'fnox'], env).decode().strip()).resolve(strict=True)
+    require(binary.is_relative_to(home / '.local/share/mise/installs/fnox'))
+    if setup:
+        private(old)
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        require(not cfg.exists() and not cfg.is_symlink())
+        if not key.exists() and not key.is_symlink():
+            run(['/usr/bin/age-keygen', '-o', key], env)
+    private(key)
+    require(directory.stat().st_uid == os.getuid() and not directory.stat().st_mode & 0o077)
+    env = dict(PATH='/usr/bin', HOME=str(directory), XDG_CONFIG_HOME=str(directory / '.config'),
+               FNOX_AGE_KEY_FILE=str(key))
+    args = [binary, '--non-interactive', '--no-daemon', '--if-missing', 'error']
+
+    def get(path):
+        private(path)
+        data = tomllib.loads(path.read_text())
+        require(set(data) == {'providers', 'secrets'} and set(data['providers']) == {'local'}
+                and data['providers']['local']['type'] == 'age' and set(data['secrets']) == {'RESTIC_PASSWORD'})
+        item = data['secrets']['RESTIC_PASSWORD']
+        require(item['provider'] == 'local' and item['env'] is False and item['daemon_cache'] is False
+                and 'default' not in item and 'value' in item)
+        value = run([*args, '-c', path, 'get', 'RESTIC_PASSWORD'], env, stdin=sp.DEVNULL)
+        require(value.endswith(b'\n') and len(value.splitlines()) == 1 and value.strip())
+        return value
+
+    if setup:
+        recipient = run(['/usr/bin/age-keygen', '-y', key], env).decode().strip()
+        require(recipient.startswith('age1') and recipient.isalnum())
+        with tempfile.TemporaryDirectory(dir=directory) as tmp:
+            stage = Path(tmp) / 'fnox.toml'
+            stage.write_text(f'[providers.local]\ntype = "age"\nrecipients = ["{recipient}"]\n')
+            raw = old.read_bytes().removesuffix(b'\n')
+            require(raw and raw.strip() == raw and len(raw.splitlines()) == 1)
+            run([*args, '-c', stage, 'set', '--provider', 'local', '--env', 'false',
+                 '--daemon-cache', 'false', 'RESTIC_PASSWORD'], env, input=raw)
+            stage.chmod(0o600)
+            require(raw not in stage.read_bytes() and get(stage) == raw + b'\n')
+            os.link(stage, cfg)
+        print('Encrypted configuration verified for', device)
+    else:
+        sys.stdout.buffer.write(get(cfg))
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, ValueError, KeyError, TypeError, sp.SubprocessError):
+        sys.exit('restic-fnox: check device, permissions, mise installation and encrypted configuration')

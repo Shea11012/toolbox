@@ -6,7 +6,8 @@
 | --- | --- |
 | [`scripts/`](scripts/README.md) | rclone 挂载、Mouseless 安装及 Windows / WSL Shell 工具。 |
 | [`userscripts/`](userscripts/README.md) | 浏览器用户脚本的安装、使用、维护约定与本地检查。 |
-| [`image-tools/`](image-tools/README.md) | Docker Compose 服务部署、容器数据备份及 [OpenList 文件归档](image-tools/openlist-backup/README.md)。 |
+| [`image-tools/`](image-tools/README.md) | Docker Compose 服务部署、容器数据备份与 OpenList 接收挂载。 |
+| [`backup/`](backup/README.md) | 个人配置与敏感数据的本地 restic 加密快照、云端归档、恢复与资源和笔记手动上传。 |
 | [`rules/`](rules/README.md) | 代理配置转换、DNS 覆写与自定义分流规则。 |
 | [`packages/`](packages/) | Arch Linux 软件包清单，入口为 [`pkglist-all.txt`](packages/pkglist-all.txt)。 |
 | [`pacman-hooks/`](pacman-hooks/README.md) | Pacman 孤儿包、配置文件变更提示及 hook 安装同步脚本。 |
