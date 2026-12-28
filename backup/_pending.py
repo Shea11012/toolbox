@@ -113,7 +113,7 @@ def package_proof(folder, files, cache, digests, previous):
     return None
 
 
-def refresh(state, source, *, watch=None, url=None):
+def refresh(state, source, newest, *, url=None):
     path = state / "pending.json"
     if path.is_symlink():
         raise ValueError("Unsafe state file")
@@ -134,8 +134,6 @@ def refresh(state, source, *, watch=None, url=None):
     courses = {}
 
     def visit(folder):
-        if watch:
-            watch(folder)
         if packaged and BOOKS in folder.parents:
             keys = [path_id(str(folder) + suffix) for suffix in SUFFIXES]
             if all(k in packaged for k in keys):
@@ -160,20 +158,20 @@ def refresh(state, source, *, watch=None, url=None):
         if digest is not None:
             cache[key] = [meta, digest]
 
-    current = scan(source, watch=visit, observe=observe)
+    current = scan(source, visit=visit, observe=observe)
     covered, matched, proofs = set(), set(), {}
     for folder, (keys, files) in courses.items():
         try:
             proof = package_proof(folder, files, cache, [packaged[k] for k in keys],
                                   previous.get("packages", {}).get(keys[0]))
         except (OSError, ValueError, RuntimeError, EOFError, zipfile.BadZipFile, zlib.error):
-            proof = None  # Missing, unsafe or corrupt packages must not stop the monitor.
+            proof = None  # Missing, unsafe or corrupt packages must not stop other checks.
         if proof:
             matched.update(keys)
             covered.update(files.values())
             proofs[keys[0]] = proof
     data["packages"] = proofs
-    summary = dict(apps=_native.summary(state, source, url), uncovered=uncovered)
+    summary = dict(apps=_native.summary(state, source, newest), uncovered=uncovered)
     for group in ROOTS[3:]:
         local = {k for k, v in current.items() if v[0] == group}
         known = {k for k, v in verified.items() if v["group"] == group and not v["packaged"]}
@@ -191,12 +189,12 @@ def refresh(state, source, *, watch=None, url=None):
                               packaged=len(packed), package_stale=stale)
     data.update(checked_at=now(), summary=summary, cache=cache, target=manifest["target"])
     atomic(path, json.dumps(data))
-    return current, data
+    return data
 
 
 def describe(data):
     summary = data["summary"]
-    lines = ["## 本机待处理（应用原生备份）", "", f"- 核对时间：{data['checked_at']}", *_native.describe(summary)]
+    lines = ["## 上次手动离线检查（仅代表当时，不随台账更新）", "", f"- 检查时间：{data['checked_at']}", *_native.describe(summary)]
     for group in ROOTS[3:]:
         info = summary[group]
         status = {"unknown": "未知（无可比回读清单）", "partial": "部分", "complete": "完整"}[info["status"]]

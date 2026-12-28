@@ -23,26 +23,26 @@ from pathlib import Path
 if __name__ == '__main__':
     sys.dont_write_bytecode = True
 
+import _app_batch as batch
 import _device as device
 import apps
-from _app_pack import read, require, safe
+from _device import CLOUD_EVENTS
+from _app_pack import private, read, require, safe
 
 LIMITS = {'magpie': 2, 'rime': 2, 'scriptcat': 2, 'keepass': 10}
-CLOUD_EVENTS = {'apps_upload_requested', 'apps_upload_failed',
-                'apps_readback_verified', 'apps_readback_failed'}
 
 
 def applications(files):
-    names = {apps.PAYLOAD[key]: key for key in LIMITS}
-    # apps.verify enforces the v2 pair and permits the older v1 export.
-    return sorted(names[name] for name in files if name != apps.PASSWORD)
+    names = {batch.PAYLOAD[key]: key for key in LIMITS}
+    # apps.verify enforces the v2/v3/v5 pair and permits the older v1 export.
+    return sorted(names[name] for name in files if name != batch.PASSWORD)
 
 
-def policy(runs):
+def policy(runs, limits=LIMITS):
     """Newest first by verified UTC creation time, never mtime or random suffix."""
     keep = {name: [] for name in runs}
     ordered = sorted(runs, key=lambda name: runs[name]['created_at'], reverse=True)
-    for app, limit in LIMITS.items():
+    for app, limit in limits.items():
         versions = [name for name in ordered if app in runs[name]['apps']]
         cutoff = runs[versions[limit - 1]]['created_at'] if len(versions) >= limit else None
         months = {}
@@ -58,16 +58,6 @@ def policy(runs):
                 if months.get(month) == stamp:
                     keep[name].append(f'keepass:monthly-{month}')
     return keep
-
-
-def private(path, directory=False):
-    info = path.lstat()
-    require(info.st_uid == os.getuid() and not info.st_mode & 0o077)
-    if directory:
-        require(stat.S_ISDIR(info.st_mode))
-    else:
-        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1)
-    return info
 
 
 def roots():
@@ -102,7 +92,7 @@ def evidence(state, host, source):
     records = {}
     fingerprint = hashlib.sha256()
     for line in data.splitlines():
-        event = json.loads(line, object_pairs_hook=apps._unique)
+        event = json.loads(line, object_pairs_hook=batch.unique)
         stage = event['stage']
         if not stage.startswith('apps_'):
             require('run' not in event and 'manifest_sha256' not in event)
@@ -110,11 +100,11 @@ def evidence(state, host, source):
         fingerprint.update(line + b'\n')
         name = event['run']
         require(event['device'] == host and event['source'] == source)
-        require(re.fullmatch(host + r'-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{16}', name))
+        batch.check_run(host, name)
         checked = datetime.fromisoformat(event['checked_at'])
         require(checked.utcoffset() is not None and checked <= datetime.now(timezone.utc))
         require(re.fullmatch('[0-9a-f]{64}', event['manifest_sha256']))
-        identity = (event['manifest_sha256'], event['files'])
+        identity = (event['manifest_sha256'], event['files'], batch.event_version(event))
         if stage == 'apps_created':
             require(name not in records and event['target'] is None)
             records[name] = {'identity': identity, 'targets': {}, 'deleted': False, 'checked': checked}
@@ -139,11 +129,11 @@ def evidence(state, host, source):
 
 def verified(run):
     private(run, directory=True)
-    raw = read(run / apps.MANIFEST, 4096)
+    raw = read(run / batch.MANIFEST, batch.MANIFEST_LIMIT)
     manifest = apps.verify(run)
     for path in run.iterdir():
         private(path)
-    require(raw == read(run / apps.MANIFEST, 4096))
+    require(raw == read(run / batch.MANIFEST, batch.MANIFEST_LIMIT))
     digest = hashlib.sha256(raw).hexdigest()
     return manifest, (digest, sorted(manifest['files']))
 
@@ -151,10 +141,8 @@ def verified(run):
 def preview(scope='local'):
     require(scope in ('local', 'cloud'))
     host, source, state = roots()
-    remote = 'alist:/baidu/backup/apps/' + host
     url = device.openlist()
-    target = device.target_id(remote, url) if url else None
-    require(scope != 'cloud' or target)
+    require(scope != 'cloud' or url)
     records, history_id = evidence(state, host, source)
     parent = state / 'apps'
     names = {name for name, record in records.items() if not record['deleted']}
@@ -163,13 +151,16 @@ def preview(scope='local'):
     for name in sorted(names, reverse=True):
         manifest, identity = verified(parent / name)
         record = records[name]
-        require(identity == record['identity'])
+        require((*identity, manifest['version']) == record['identity'])
+        root, directory = batch.cloud_path(host, name, manifest['files'], manifest['version'])
+        target = device.target_id(root, url) if root and url else None
         require(datetime.fromisoformat(manifest['created_at']) <= datetime.now(timezone.utc))
         targets = record['targets']
         matched = targets.get(target, (False, False))[1]
         runs[name] = dict(created_at=manifest['created_at'], apps=applications(identity[1]),
-                          manifest_sha256=identity[0], cloud_activity=bool(targets),
-                          recorded_readback=matched)
+                          manifest_sha256=identity[0], manifest_version=manifest['version'],
+                          files=identity[1], cloud_activity=bool(targets),
+                          remote=f'{root}/{directory}' if root else None, target=target, recorded_readback=matched)
 
     eligible = {name: row for name, row in runs.items() if scope == 'local' or row['recorded_readback']}
     keep = policy(eligible)
@@ -179,19 +170,67 @@ def preview(scope='local'):
         elif keep[name]:
             row['status'] = 'keep'
             row['reasons'] = keep[name]
+        elif row['apps'] != ['rime']:
+            row['status'] = 'protected: shared data; reconciliation unknown'
         elif scope == 'cloud':
             row['status'] = 'outside policy (history only; no cloud apply)'
         elif row['cloud_activity']:
             row['status'] = 'protected: original needed for cloud readback'
         else:
             row['status'] = 'eligible'
+    targets = {row['target'] for row in runs.values()}
     plan = dict(offline=True, device=host, source=source, state=device.scope(str(state)),
-                scope=scope, target=target, history_id=history_id, runs=runs)
+                scope=scope, target=targets.pop() if len(targets) == 1 else None, history_id=history_id, runs=runs)
     fingerprint = device.scope(json.dumps(plan, sort_keys=True))
+    if scope == 'cloud':
+        plan['summary_sha256'] = fingerprint
     for name, row in runs.items():
         if row['status'] == 'eligible':
             row['preview_id'] = device.scope(f'{fingerprint}:{name}')
     return plan
+
+
+def joint(paths):
+    """Combine two explicitly supplied, trusted cloud previews, never live state."""
+    runs, hosts, locations = {}, set(), set()
+    for path in paths:
+        private(safe(path))
+        plan = json.loads(read(path, 64 * 1024 * 1024), object_pairs_hook=batch.unique)
+        digest = plan.pop('summary_sha256')  # Integrity only, not authentication.
+        require(device.scope(json.dumps(plan, sort_keys=True)) == digest)
+        host = plan['device']
+        require(host in device.DEVICES and host not in hosts and plan['scope'] == 'cloud' and plan['offline'] is True)
+        hosts.add(host)
+        for name, row in plan['runs'].items():
+            stamp = datetime.fromisoformat(row['created_at'])
+            require(stamp.tzinfo == timezone.utc and not stamp.microsecond and stamp <= datetime.now(timezone.utc))
+            require(stamp.isoformat() == row['created_at'])
+            batch.check_run(host, name, stamp)
+            files = row['files']
+            require(files == sorted(set(files)) and applications(files) == row['apps'] and row['apps'])
+            root, directory = batch.cloud_path(host, name, files, batch.event_version(row))
+            require(row['remote'] == (f'{root}/{directory}' if root else None))
+            require(re.fullmatch('[0-9a-f]{64}', row['manifest_sha256']) and type(row['recorded_readback']) is bool)
+            if root:
+                require(re.fullmatch('[0-9a-f]{64}', row['target']) and row['remote'] not in locations)
+                locations.add(row['remote'])
+            runs[name] = dict(device=host, apps=row['apps'], created_at=row['created_at'], remote=row['remote'],
+                              recorded_readback=row['recorded_readback'])
+            if row['recorded_readback']:
+                require(root and row['cloud_activity'] is True)
+            else:
+                runs[name]['status'] = 'protected: no current target readback evidence'
+    require(hosts == set(device.DEVICES))
+    verified = {n: r for n, r in runs.items() if r['recorded_readback']}
+    keep = policy(verified, {a: count for a, count in LIMITS.items() if a != 'rime'})
+    for host in hosts:
+        local = {n: r for n, r in verified.items() if r['device'] == host}
+        for name, reasons in policy(local, {'rime': LIMITS['rime']}).items():
+            keep[name].extend(reasons)
+    for name, reasons in keep.items():
+        # Even an older, read-back export can contain unique, unmerged changes.
+        verified[name].update(reasons=reasons, status='keep' if reasons else 'protected: review; no deletion')
+    return dict(offline=True, scope='joint', runs=runs)
 
 
 def remove_local(name, preview_id):
@@ -216,18 +255,20 @@ def remove_local(name, preview_id):
         # subsequent operations for manual inspection. Never recurse or glob.
         run = staging / name
         apps._publish(parent / name, run)
-        _, (digest, files) = verified(run)
+        manifest, (digest, files) = verified(run)
         require(digest == row['manifest_sha256'])
-        for filename in [*files, apps.MANIFEST]:
+        for filename in [*files, batch.MANIFEST]:
             (run / filename).unlink()
         run.rmdir()
         device.append_event(state, 'apps_local_deleted', run=name, source=source,
-                            manifest_sha256=digest, files=files, target=None)
+                            manifest_sha256=digest, files=files, manifest_version=manifest['version'], target=None)
         staging.rmdir()
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument('--joint', nargs=2, type=Path, metavar=('A', 'B'),
+                        help='Preview only: two trusted private --scope cloud JSON summaries')
     parser.add_argument('--scope', choices=('local', 'cloud'), action='append', help='Default: local preview')
     parser.add_argument('--apply', metavar='RUN', action='append', help='Delete exactly one eligible local batch ID')
     parser.add_argument('--preview-id', action='append', help='Exact per-run ID from the reviewed offline plan')
@@ -236,6 +277,11 @@ def main(argv=None):
     parser.add_argument('--confirm-local-only', action='store_true',
                         help='I confirmed no remote copy depends on this batch and paused concurrent writers')
     args = parser.parse_args(argv)
+    if args.joint:
+        if args.scope or args.apply or args.preview_id or args.confirm_independent_recovery or args.confirm_local_only:
+            parser.error('--joint is a standalone offline preview')
+        print(json.dumps(joint(args.joint), indent=2))
+        return
     if args.apply:
         if not (args.scope == ['local'] and len(args.apply) == 1 and len(args.preview_id or []) == 1
                 and args.confirm_independent_recovery and args.confirm_local_only):

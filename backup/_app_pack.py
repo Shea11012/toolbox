@@ -23,6 +23,16 @@ def safe(path):
     return path
 
 
+def private(path, directory=False):
+    info = path.lstat()
+    require(info.st_uid == os.getuid() and not info.st_mode & 0o077)
+    if directory:
+        require(stat.S_ISDIR(info.st_mode))
+    else:
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1)
+    return info
+
+
 def read(path, limit):
     info = path.lstat()
     require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= limit)
@@ -47,7 +57,7 @@ def name_parents(name):
         yield name
 
 
-def tree(root, prefix, *, allow_empty=False):
+def tree(root, prefix, *, allow_empty=False, reject_empty_dirs=False):
     files = {}
     remaining = LIMIT
 
@@ -58,7 +68,9 @@ def tree(root, prefix, *, allow_empty=False):
             name = item.relative_to(root).as_posix()
             check_name(name)
             if stat.S_ISDIR(item.lstat().st_mode):
+                before = len(files)
                 visit(item)
+                require(not reject_empty_dirs or len(files) > before)
             else:
                 require(len(files) < MAX_FILES)
                 files[name] = read(item, remaining)

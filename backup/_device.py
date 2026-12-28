@@ -7,10 +7,12 @@ import os
 import socket
 import tempfile
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 
 DEVICES = ("myarch", "y7000p")
+CLOUD_EVENTS = {'apps_upload_requested', 'apps_upload_failed',
+                'apps_readback_verified', 'apps_readback_failed'}
 # Reserve the old laptop directory name; it is not a running identity.
 HOSTS = {name: name for name in DEVICES}
 HOSTS["home-laptop"] = "y7000p"
@@ -32,7 +34,7 @@ def state_dir(root=STATE_ROOT):
     device = local_device()
     root = root.expanduser()
     legacy = STATE_HOME / "restic-backup"
-    # Check the whole old root, even if systemd already created the new one.
+    # Refuse a split state even if the new root already exists.
     try:
         legacy.lstat()
     except FileNotFoundError:
@@ -93,15 +95,6 @@ def locked(state, name):
         os.close(fd)
 
 
-def expired_watch(line, cutoff):
-    try:
-        item = json.loads(line)
-        return (isinstance(item, dict) and item.get("stage") == "watch" and
-                datetime.fromisoformat(item["checked_at"]) < cutoff)
-    except (ValueError, KeyError, TypeError, OverflowError):
-        return False
-
-
 def append_event(state, stage, **fields):
     entry = dict(device=local_device(), checked_at=now(), change_source="unknown", stage=stage, **fields)
     path = history(state)
@@ -110,12 +103,6 @@ def append_event(state, stage, **fields):
         if os.fstat(fd).st_nlink != 1:
             raise ValueError("Unsafe history")
         stream.write(json.dumps(entry) + "\n")
-    if path.stat().st_size > 1024 * 1024:
-        cutoff = datetime.now().astimezone() - timedelta(days=30)
-        lines = path.read_bytes().splitlines(keepends=True)
-        kept = [line for line in lines if not expired_watch(line, cutoff)]
-        if len(kept) != len(lines):
-            atomic(path, b"".join(kept).decode())
 
 
 def event(state, stage, **fields):

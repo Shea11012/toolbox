@@ -3,7 +3,6 @@
 
 import argparse
 import fcntl
-import json
 import os
 import re
 import stat
@@ -12,9 +11,10 @@ import tarfile
 from datetime import datetime
 from pathlib import Path
 
+import _native
 from _device import SOURCE, STATE_ROOT, atomic, check_paths, local_device, locked, now, openlist, preserve, scope, state_dir
 from _pending import describe, refresh
-from apps import SINGLE, TREES
+from _app_batch import SINGLE, TREES
 
 PENDING = "<!-- toolbox:pending -->"
 PENDING_END = "<!-- /toolbox:pending -->"
@@ -22,16 +22,12 @@ MARK = "<!-- toolbox:watch -->"
 END = "<!-- /toolbox:watch -->"
 APP = "<!-- toolbox:apps -->"
 APP_END = "<!-- /toolbox:apps -->"
+FOOTER = "<!-- toolbox:ledger-sha256 "
 
 APP_TITLE = '## 应用备份（最近一次操作）'
 OLD_APP_TITLE = '## 应用备份（最近一次操作，独立于 restic）'
 WATCH_NOTE = '- 仅比较本机扫描元数据，未实时核对云端或对端。'
 OLD_WATCH_NOTE = '- 未对照快照或云端，需手动核对。'
-
-
-def header():
-    device = local_device()
-    return f"# 备份记录\n\n- 检查时间：{now()}\n- 本机：{device}（{device}）\n\n"
 
 
 def historical_header(text, device):
@@ -54,7 +50,7 @@ def historical_header(text, device):
         rf'(?:- 未查询云端（可用 --cloud 刷新）\n|{cloud})\n', text)
 
 
-def split_record(old):
+def validate_legacy(old):
     # Only replace complete, ordered sections from this device. Never discard free text.
     device = local_device()
     base, mark, tail = old.partition(MARK)
@@ -98,55 +94,76 @@ def split_record(old):
             r'\n## 本机监听摘要\n\n- 扫描时间：[0-9T:+.-]+\n- 相对上次本机扫描的元数据差异：'
             rf'(?:首次扫描，无可比数据|新增 \d+，修改 \d+，删除 \d+)\n(?:{WATCH_NOTE}|{OLD_WATCH_NOTE})\n{END}\n', tail):
         raise ValueError('Unrecognized watch section')
-    return app + saved.replace(OLD_APP_TITLE, APP_TITLE), mark + tail.replace(OLD_WATCH_NOTE, WATCH_NOTE)
 
 
-def write_root(source, state, pending, *, result=None, app=None, output=None):
+def ledger(newest):
+    host = local_device()
+    lines = ['# 备份记录', '', f'- 台账更新时间：{now()}', f'- 本机：{host}（{host}）', '', APP,
+             '## 应用备份台账', '',
+             '| 应用 | 最近归档时间 | 归档设备 | 版本 / 批次 | 上传请求 | 历史回读与隔离文件恢复 | 回读时间 | 目标根（不代表已上传） |',
+             '| --- | --- | --- | --- | --- | --- | --- | --- |']
+    uploads = {'requested': '已完成', 'failed': '失败', 'unknown': '未知'}
+    for key, label in _native.LABELS.items():
+        run = (newest or {}).get(key)
+        if not run:
+            lines.append(f'| {label} | 未知 | 未知 | 未知 | 未知 | 未知 | 未知 | 未知 |')
+            continue
+        event = run['event']
+        batch = event['run'] + ('（本地已删除）' if run.get('deleted') else '')
+        result = '未知'
+        if 'readback' in run:
+            result = '通过' if run['cloud'] == 'verified' else '失败'
+        lines.append(f"| {label} | {run['created'].isoformat()} | {event['device']} | {batch} | "
+                     f"{uploads[run['upload']]} | {result} | {run.get('readback', '未知')} | "
+                     f"{run['remote'] or '仅本地'} |")
+    if newest is None:
+        lines.extend(['', '设备历史不可用或格式异常，无法确定最近批次。'])
+    lines.extend(['', '仅据本机历史，Rime 不证明双端已汇集或合并；不证明文件仍在、云端当前可恢复或应用可用。Magpie 配置新鲜度未知。',
+                  APP_END, ''])
+    return '\n'.join(lines) + '\n'
+
+
+def footer(source, body):
+    # Detect edits and reports copied from another source, not an authenticity proof.
+    digest = scope(f'{local_device()}\0{source}\0{body}')
+    return f'{FOOTER}{digest} -->\n'
+
+
+def write_root(source, state, *, check=False, url=None, output=None):
     # Lock the directory, not the inode replaced by atomic().
     fd = os.open(source, os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
-        path = output or source / "backup-record.md"
-        report = state / "watch-report.json"
-        if result is not None:
-            result = dict(result, source=scope(str(source)))
-            atomic(report, json.dumps(result) + "\n")
+        path = output or source / 'backup-record.md'
+        pending = '## 上次手动离线检查\n\n- 检查时间及结果：未知\n'
         try:
             info = path.lstat()
         except FileNotFoundError:
-            if result is not None:
-                return
-            old = saved = section = ''
+            info = None
         else:
-            try:
-                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
-                    raise ValueError("Unsafe record")
-                old = path.read_bytes().decode()
-                saved, section = split_record(old)
-            except ValueError:
-                if result is not None:
-                    return  # Never overwrite an unrecognized report from the monitor.
-                raise
-        body = header()
-        body += saved if app is None else f"{APP}\n{app}\n{APP_END}\n\n"
-        body += PENDING + "\n" + describe(pending) + PENDING_END + "\n\n"
-        if result is None and report.is_file() and not report.is_symlink():
-            result = json.loads(report.read_text())
-        if result and result.get("device") == local_device() and result.get("source") == scope(str(source)):
-            stamp = datetime.fromisoformat(result["checked_at"]).isoformat()
-            diff = result["changes"]
-            summary = "首次扫描，无可比数据" if diff is None else (
-                f"新增 {diff['added']:d}，修改 {diff['modified']:d}，删除 {diff['removed']:d}")
-            section = (f"{MARK}\n## 本机监听摘要\n\n- 扫描时间：{stamp}\n"
-                       f"- 相对上次本机扫描的元数据差异：{summary}\n"
-                       f"{WATCH_NOTE}\n{END}\n")
-        if 'restic' in old:
-            preserve(state, 'backup-record.md', old)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
+                raise ValueError('Unsafe record')
+            old = path.read_bytes().decode()
+            body, marker, digest = old.rpartition(FOOTER)
+            if marker:
+                if marker + digest != footer(source, body):
+                    raise ValueError('Foreign or modified ledger')
+                pending = body.split(PENDING + '\n', 1)[1].removesuffix(PENDING_END + '\n\n')
+            else:
+                validate_legacy(old)
+                preserve(state, 'backup-record.md', old)
+        try:
+            newest = _native.latest(state, source, url)
+        except _native.ERRORS:
+            newest = None
+        if check:
+            pending = describe(refresh(state, source, newest, url=url))
+        body = ledger(newest) + PENDING + '\n' + pending + PENDING_END + '\n\n'
         current = path.lstat() if os.path.lexists(path) else None
-        if (not old and current is not None) or (old and (current is None or
+        if (info is None and current is not None) or (info is not None and (current is None or
                 current.st_ino != info.st_ino or current.st_ctime_ns != info.st_ctime_ns)):
-            raise ValueError("Record changed concurrently")
-        atomic(path, body + section)
+            raise ValueError('Record changed concurrently')
+        atomic(path, body + footer(source, body))
     finally:
         os.close(fd)
 
@@ -157,6 +174,8 @@ def main():
     parser.add_argument("--state-dir", type=Path, default=STATE_ROOT)
     parser.add_argument("--openlist-url", default=openlist(), help="Match historical readbacks only; no network access")
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--history-only", action="store_true",
+                        help="Rebuild the ledger from device history without scanning sources or checking archives")
     args = parser.parse_args()
     state = state_dir(args.state_dir)
     source = args.source.expanduser().resolve(strict=True)
@@ -167,8 +186,7 @@ def main():
             or parent.is_relative_to(state.resolve())):
         raise ValueError("Unsafe output")
     with locked(state, "pending.lock"):
-        _, pending = refresh(state, source, url=args.openlist_url)
-        write_root(source, state, pending, output=output)
+        write_root(source, state, check=not args.history_only, url=args.openlist_url, output=output)
     print("Backup record updated offline")
 
 

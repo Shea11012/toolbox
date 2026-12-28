@@ -6,7 +6,6 @@ import os
 import shutil
 import subprocess
 import tempfile
-import time
 import unittest
 import zipfile
 from pathlib import Path
@@ -45,14 +44,11 @@ class Backup(unittest.TestCase):
     def test_device_and_evidence(self):
         for host in ("myarch", "y7000p"):
             self.env["FIXTURE_HOST"] = host
-            self.offline()
+            self.cmd("./record.py", "--history-only", "--output", Path(self.env["HOME"]) / f"{host}.md")
             self.assertFalse((self.source / "backup-record.md").exists())
             state = self.state if host == "myarch" else self.state / host
-            path = state / f"history-{host}.jsonl"
-            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
-            self.assertNotIn("private", path.read_text())
-            self.assertNotIn(str(self.source.parent), path.read_text())
-            self.assertEqual({e["device"] for e in map(json.loads, path.read_text().splitlines())}, {host})
+            self.assertFalse((state / f"history-{host}.jsonl").exists())
+            self.assertFalse((state / "pending.json").exists())
         self.cmd("./upload.py", "notes")
         self.cmd("./upload.py", "notes", "--apply", fail=True)
         self.cmd("./upload.py", "resources", "--apply", fail=True)
@@ -61,7 +57,7 @@ class Backup(unittest.TestCase):
         for host in ("unknown", "home-laptop", "myarch"):
             with patch.dict(self.env, FIXTURE_HOST=host, BACKUP_DEVICE="y7000p"):
                 self.cmd("./record.py", fail=True)
-                self.cmd("python3", "watch.py", "--duration", "0.01", fail=True)
+                self.cmd("./record.py", "--history-only", fail=True)
                 self.cmd("./upload.py", "--apply", fail=True)
 
     def test_migration(self):
@@ -128,7 +124,7 @@ class Backup(unittest.TestCase):
                         'exec "$@"\n')
         fake.chmod(0o700)
         self.env["PATH"] = str(root) + ":" + os.defpath
-        for name in ("apps/Rime/sync/own", "apps/id_ed25519", "notes/p.key", "notes/restic-password.txt", "resources/books/book",
+        for name in ("apps/Rime/sync/own", "apps/fcitx5-rime/dict", "apps/id_ed25519", "notes/p.key", "notes/restic-password.txt", "resources/books/book",
                      "secrets/key", "secrets/keepassxc/Passwords.kdbx", "backup-record.md"):
             path = other / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -156,89 +152,10 @@ class Backup(unittest.TestCase):
         self.assertEqual((other / "apps/a").read_text(), "right")
         self.assertEqual((self.source / "apps/a").read_text(), "left")
 
-    def test_overflow(self):
-        import watch
-
-        state = self.state
-        count = 0
-
-        def ready(*args):
-            nonlocal count
-            count += 1
-            if count == 1:
-                (self.source / "notes/new").touch()
-                return [1], [], []
-            return [], [], []
-
-        with (patch("_device.DEVICE", "myarch"), patch.object(watch, "ARCHIVES", self.source.parent / "archives"),
-              patch.object(watch.select, "select", ready),
-              patch.object(watch.os, "read", return_value=watch.EVENT.pack(-1, watch.OVERFLOW, 0, 0)),
-              patch("builtins.print")):
-            watch.monitor(self.source, state, 120, 2)
-        last = json.loads((state / "watch-report.json").read_text())
-        self.assertEqual(last["reason"], "overflow")
-        self.assertEqual(last["changes"]["added"], 1)
-
-    def test_first_watch(self):
-        self.env["FIXTURE_HOST"] = "y7000p"
-        self.cmd("./record.py")
-        log = self.source / "backup-record.md"
-        evidence = log.read_text()
-        self.assertIn("本机：y7000p（y7000p）", evidence)
-        with subprocess.Popen(["python3", "watch.py", "--debounce", "0.1", "--duration", "1"],
-                              cwd=HERE, env=self.env, stdout=subprocess.PIPE, text=True) as proc:
-            self.assertIn("startup", proc.stdout.readline())
-            (self.source / "notes/hidden-name").touch()
-            out, _ = proc.communicate(timeout=4)
-        self.assertEqual(json.loads(out)["changes"]["added"], 1)
-        text = log.read_text()
-        marker = "<!-- toolbox:pending -->"
-        self.assertIn(marker, evidence)
-        self.assertIn("本机：y7000p（y7000p）", text)
-        self.assertEqual(text.count(marker), 1)
-        self.assertIn("未核对 2", text)
-        self.assertIn("元数据差异：新增 1", text)
-        self.assertNotIn("hidden-name", text)
-        self.cmd("./record.py")
-        self.assertEqual(log.read_text().split("<!-- toolbox:watch -->")[1:],
-                         text.split("<!-- toolbox:watch -->")[1:])
-
-    def test_watch(self):
-        root = Path(self.env["HOME"])
-        self.env["PATH"] = str(root)
-        args = ["/usr/bin/python3", "-B", "watch.py", "--duration", "1.6", "--debounce", "0.15"]
-        with subprocess.Popen(args, cwd=HERE, env=self.env, text=True, stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE) as proc:
-            start = json.loads(proc.stdout.readline())
-            self.assertEqual(start["reason"], "startup")
-            (self.source / "backup-record.md").write_text("ignore")
-            (self.source / "apps/file.tmp").touch()
-            time.sleep(0.3)
-            sub = self.source / "resources/new/deep"
-            sub.mkdir(parents=True)
-            for i in range(5):
-                (sub / "private-name").write_text(str(i))
-                time.sleep(0.03)
-            time.sleep(0.35)
-            (sub / "private-name").write_text("again")
-            (self.source / "notes/new").touch()
-            out, err = proc.communicate(timeout=5)
-        self.assertEqual(proc.returncode, 0, err)
-        first, second = map(json.loads, out.splitlines())
-        self.assertEqual(first["changes"], dict(added=1, removed=0, modified=0))
-        self.assertEqual(second["changes"], dict(added=1, removed=0, modified=1))
-        self.assertEqual(second["counts"]["notes"], 2)
-        self.assertNotIn("private", out)
-        self.assertFalse(self.cloud.exists())
-        self.assertEqual((self.source / "backup-record.md").read_text(), "ignore")
-        (sub / "private-name").unlink()
-        restart = self.cmd(*args, "--duration", "0.05")
-        self.assertEqual(json.loads(restart)["changes"]["removed"], 1)
-
-    def offline(self, *options):
-        args = ["/usr/bin/python3", "-B", "watch.py", "--duration", "0.02", *options]
+    def offline(self):
         with patch.dict(self.env, PATH="/nonexistent"):
-            return json.loads(self.cmd(*args))["pending"]
+            self.cmd("/usr/bin/python3", "-B", "record.py")
+        return json.loads((self.state / "pending.json").read_bytes())["summary"]
 
     def test_pending(self):
         self.cmd("./record.py")
@@ -252,41 +169,29 @@ class Backup(unittest.TestCase):
         (self.source / "extensions/b").unlink()
         self.assertEqual(self.offline()["uncovered"], 3)
 
-    def test_max_wait(self):
-        args = ["python3", "-B", "watch.py", "--debounce", "5", "--max-wait", "0.25", "--duration", "1.4"]
-        with subprocess.Popen(args, env=self.env, cwd=HERE, text=True, stdout=subprocess.PIPE) as proc:
-            self.assertIn("startup", proc.stdout.readline())
-            for i in range(16):
-                (self.source / "notes/busy").write_text(str(i))
-                time.sleep(0.05)
-            out, _ = proc.communicate(timeout=4)
-        self.assertEqual(proc.returncode, 0)
-        self.assertGreaterEqual(len(out.splitlines()), 2)
-        self.assertEqual(json.loads(out.splitlines()[0])["changes"]["added"], 1)
-
     def test_history(self):
-        self.offline()
         log = self.state / "history-myarch.jsonl"
-        first = log.read_bytes()
-        self.offline()
-        self.assertEqual(log.read_bytes(), first)
+        self.state.mkdir(mode=0o700)
+        log.touch(mode=0o600)
         old = {"device": "myarch", "checked_at": "2001-01-01T00:00:00+00:00"}
         evidence = [dict(old, stage=s) for s in ("check", "snapshot", "upload_requested", "readback_verified", "other")]
         with log.open("a") as stream:
             for entry in evidence:
                 stream.write(json.dumps(entry) + "\n")
             stream.write((json.dumps(dict(old, stage="watch")) + "\n") * 15000)
-        before = log.stat().st_size
-        self.assertGreater(before, 1024 * 1024)
+        before = log.read_bytes()
+        self.assertGreater(len(before), 1024 * 1024)
+        self.offline()
+        self.assertEqual(log.read_bytes(), before)
         workers = [subprocess.Popen(["python3", "-B", "-c",
                    "from _device import event,state_dir; event(state_dir(), 'check', task=" + str(i) + ")"],
                    env=self.env, cwd=HERE) for i in range(8)]
         for proc in workers:
             self.assertEqual(proc.wait(timeout=8), 0)
-        self.assertLess(log.stat().st_size, 1024 * 1024)
-        entries = [json.loads(line) for line in log.read_text().splitlines()]
-        self.assertEqual(entries[:6], [json.loads(first), *evidence])
-        self.assertEqual(sorted(i["task"] for i in entries[6:]), list(range(8)))
+        after = log.read_bytes()
+        self.assertTrue(after.startswith(before))
+        entries = after[len(before):].splitlines()
+        self.assertEqual(sorted(json.loads(i)["task"] for i in entries), list(range(8)))
 
     def test_record(self):
         (self.source / "apps/backup-record.md").write_text("excluded")
@@ -351,17 +256,6 @@ class Backup(unittest.TestCase):
         extra.unlink()
         self.assertEqual(full, self.offline())
         archive = self.source.parent / "backup-archives/books" / (course + ".zip")
-        with subprocess.Popen(["/usr/bin/python3", "-B", "watch.py", "--debounce", "0.05", "--duration", "1"],
-                              cwd=HERE, env=self.env, stdout=subprocess.PIPE, text=True) as proc:
-            self.assertEqual(json.loads(proc.stdout.readline())["pending"], full)
-            sidecar = Path(str(archive) + ".manifest.tsv")
-            original = sidecar.read_bytes()
-            sidecar.write_bytes(b"bad")
-            output, _ = proc.communicate(timeout=5)
-            changed = json.loads(output)
-            self.assertTrue(changed["pending"]["resources"]["package_stale"])
-            self.assertFalse(any(changed["changes"].values()))
-            sidecar.write_bytes(original)
         for suffix in (".manifest.tsv", ".sha256", ""):
             part = Path(str(archive) + suffix)
             good = part.read_bytes()

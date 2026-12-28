@@ -17,13 +17,45 @@ from unittest.mock import Mock, patch
 import _app_pack
 import _device
 import apps
+from test_rime import installation
 from _device import state_dir
 
 VAULT = "secrets/keepassxc/Passwords.kdbx"
 MAGPIE = "apps/magpie/magpie.magpie-backup"
 PASSWORD = "apps/magpie/magpie.password.age"
-RIME = "apps/rime/\u8BCD\u5E93/user.txt"
+RIME = "apps/rime/archlinux/\u8BCD\u5E93/user.txt"
 CAT = "extensions/ScriptCat/sub/script.js"
+
+
+class BatchFormat(unittest.TestCase):
+    def test_independent_of_command_modules(self):
+        code = """
+import sys
+sys.modules['app_retention'] = None
+sys.modules['apps'] = None
+import _app_batch
+sys.modules.pop('apps')
+import _native, rime_pull
+"""
+        subprocess.run([sys.executable, "-B", "-c", code], cwd=Path(__file__).parent, check=True)
+
+    def test_manifest_before_download_and_exact_directory_afterwards(self):
+        import _app_batch as batch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp) / "myarch-20250102T030405Z-0123456789abcdef"
+            run.mkdir()
+            obj = dict(version=4, device="myarch", run=run.name, created_at="2025-01-02T03:04:05+00:00",
+                       installation_id="archlinux", size_bytes=1, files={"rime.tar.zst": "a" * 64})
+            raw = json.dumps(obj).encode()
+            (run / "manifest.json").write_bytes(raw)
+            self.assertEqual(batch.decode_manifest(run, raw, "myarch"), obj)
+            with self.assertRaises(ValueError):
+                apps._parse_manifest(run, raw, "myarch")
+            (run / "rime.tar.zst").touch()
+            self.assertEqual(apps._parse_manifest(run, raw, "myarch"), obj)
+            with self.assertRaises(ValueError):
+                batch.decode_manifest(run, raw, "y7000p")
 
 
 class AppBackup(unittest.TestCase):
@@ -32,8 +64,9 @@ class AppBackup(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.state, self.source, self.dest = (self.root / p for p in ("state", "source", "offline"))
+        installation(self.root, self.source)
         self.data = {VAULT: b"encrypted fixture", MAGPIE: b"fresh export", RIME: b"word",
-                     "apps/rime/.settings": b"", CAT: b"script"}
+                     "apps/rime/archlinux/.settings": b"", CAT: b"script"}
         for name, data in {**self.data, MAGPIE: b"stale", "apps/other": b"ignored",
                            "secrets/keepassxc/extra": b"ignored", "extensions/other": b"ignored"}.items():
             path = self.source / name
@@ -69,27 +102,30 @@ class AppBackup(unittest.TestCase):
         self.record.assert_not_called()
 
     def test_round_trip(self):
-        run = apps.create(["magpie", "scriptcat", "keepass", "rime"])
-        manifest = apps.verify(run)
-        self.assertEqual(run.parent, self.state / "apps")
-        self.assertEqual(manifest["run"], run.name)
-        self.assertEqual(manifest["device"], "myarch")
-        self.assertEqual(manifest["version"], 2)
-        self.assertEqual(set(manifest["files"]), {"magpie.magpie-backup", "magpie.password.age", "Passwords.kdbx",
-                                                  "rime.tar.zst", "scriptcat.tar.zst"})
-        for name, digest in manifest["files"].items():
-            self.assertEqual(digest, hashlib.sha256((run / name).read_bytes()).hexdigest())
-        self.record.assert_called_once_with(run, manifest)
+        with redirect_stdout(io.StringIO()) as output:
+            apps.main(["create", "magpie", "scriptcat", "keepass", "rime", "--apply"])
+        runs = list(map(Path, output.getvalue().splitlines()))
+        self.assertEqual(len(set(runs)), 4)
+        self.assertEqual(self.record.call_count, 4)
         self.export.assert_called_once()
         shutil.rmtree(self.source)
-        apps.restore(run, self.dest)
-        self.assertEqual({str(p.relative_to(self.dest)): p.read_bytes() for p in self.dest.rglob("*")
-                          if p.is_file()}, self.data)
-        for directory in (run, self.dest):
-            for path in (directory, *directory.rglob("*")):
-                self.assertFalse(path.stat().st_mode & 0o077)
-        self.assertEqual(self.export.call_count, 1)
-        self.assertEqual(self.record.call_count, 1)
+        recovered = {}
+        for run, names in zip(runs, [apps.PAIR, {"scriptcat.tar.zst"}, {"Passwords.kdbx"}, {"rime.tar.zst"}], strict=True):
+            manifest = apps.verify(run)
+            self.assertEqual(run.parent, self.state / "apps")
+            self.assertEqual(manifest["run"], run.name)
+            self.assertEqual(manifest["device"], "myarch")
+            self.assertEqual(manifest["version"], 4 if "rime.tar.zst" in names else 5)
+            self.assertEqual(set(manifest["files"]), names)
+            self.record.assert_any_call(run, manifest)
+            dest = self.root / ("restore-" + run.name)
+            apps.restore(run, dest)
+            recovered.update({str(p.relative_to(dest)): p.read_bytes() for p in dest.rglob("*") if p.is_file()})
+            for directory in (run, dest):
+                for path in (directory, *directory.rglob("*")):
+                    self.assertFalse(path.stat().st_mode & 0o077)
+        self.assertEqual(recovered, self.data)
+        self.export.assert_called_once()
 
     def test_cli(self):
         # Pin the subprocess hostname and both integrations before importing apps.
@@ -129,19 +165,35 @@ class AppBackup(unittest.TestCase):
         with self.assertRaises(ValueError):
             apps.verify(run)  # Foreign device
 
+    def test_same_second_cloud_directories(self):
+        moment = apps.datetime.fromisoformat("2025-01-02T03:04:05+00:00")
+        with patch.object(apps, "datetime", wraps=apps.datetime) as clock:
+            clock.now.return_value = moment
+            first, second = apps.create(["keepass"]), apps.create(["keepass"])
+        directories = set()
+        for run in (first, second):
+            manifest = apps.verify(run)
+            root, directory = apps.cloud_path("myarch", run.name, manifest["files"], manifest["version"])
+            self.assertEqual(root, "alist:/baidu/backup/apps/keepass")
+            self.assertRegex(directory, r"^20250102T030405Z-[0-9a-f]{16}$")
+            directories.add(directory)
+        self.assertEqual(len(directories), 2)
+
     def test_no_fallback_or_cleanup_of_runs(self):
         first, second = apps.create(["rime"]), apps.create(["rime"])
         self.assertNotEqual(first, second)
         self.export.assert_not_called()
         self.export.side_effect = RuntimeError("no export")
-        with self.assertRaises(RuntimeError):
-            apps.create(["rime", "magpie"])
-        self.assertEqual(set(first.parent.iterdir()), {first, second})
-        self.assertEqual(self.record.call_count, 2)
+        with redirect_stdout(io.StringIO()) as output, self.assertRaises(RuntimeError):
+            apps.main(["create", "rime", "magpie", "--apply"])
+        published, = output.getvalue().splitlines()
+        self.assertEqual(set(first.parent.iterdir()), {first, second, Path(published)})
+        self.assertEqual(self.record.call_count, 3)
         self.record.side_effect = RuntimeError("record failed")
-        with self.assertRaises(RuntimeError):
-            apps.create(["keepass"])
+        with redirect_stdout(io.StringIO()) as output, self.assertRaises(apps.RecordError):
+            apps.main(["create", "keepass", "--apply"])
         run, manifest = self.record.call_args.args
+        self.assertEqual(output.getvalue().splitlines(), [str(run)])
         self.assertEqual(apps.verify(run), manifest)
 
     def test_exact_rescan(self):
@@ -150,18 +202,17 @@ class AppBackup(unittest.TestCase):
                        lambda: path.with_name("new").touch()):
             path.write_bytes(self.data[RIME])
 
-            def export(output, limit):
+            def pack(source):
                 change()
-                return self.fake_export(output, limit)
+                return _app_pack.pack(source)
 
-            self.export.side_effect = export
-            with self.assertRaises(ValueError):
-                apps.create(["rime", "keepass", "magpie"])
+            with patch.object(apps, "pack", pack), self.assertRaises(ValueError):
+                apps.create(["rime"])
             self.assertEqual(list((self.state / "apps").iterdir()), [])
         self.record.assert_not_called()
 
     def test_links_and_unsafe_sources(self):
-        link = self.source / "apps/rime/link"
+        link = self.source / "apps/rime/archlinux/link"
         for make in (lambda: link.symlink_to(self.source / VAULT), lambda: link.hardlink_to(self.source / CAT),
                      lambda: os.mkfifo(link)):
             make()
@@ -201,7 +252,7 @@ class AppBackup(unittest.TestCase):
         file = run / "Passwords.kdbx"
         manifest = run / "manifest.json"
         raw = manifest.read_text()
-        for bad in (raw.replace('"version": 1', '"version": 2, "version": 1'),
+        for bad in (raw.replace('"version": 5', '"version": 2, "version": 5'),
                     raw.replace("Passwords.kdbx", "../Passwords.kdbx"), raw.replace(run.name, "other")):
             manifest.write_text(bad)
             with self.assertRaises(ValueError):
@@ -241,6 +292,7 @@ class AppBackup(unittest.TestCase):
             with patch.object(_app_pack, "_tar", return_value=raw.getvalue()):
                 data = _app_pack.pack({})
             (run / name).write_bytes(data)
+            manifest["size_bytes"] = len(data)
             manifest["files"][name] = hashlib.sha256(data).hexdigest()
             (run / "manifest.json").write_text(json.dumps(manifest))
             with self.assertRaises(ValueError):

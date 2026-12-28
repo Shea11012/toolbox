@@ -1,4 +1,4 @@
-"""Traversal shared by offline monitoring and two-host comparison."""
+"""Traversal shared by manual checks and two-host comparison."""
 
 import hashlib
 import os
@@ -42,15 +42,15 @@ def fail(error):
     raise error
 
 
-def scan(source, *, compare=False, keepass=False, watch=None, observe=None):
+def scan(source, *, compare=False, keepass=False, visit=None, observe=None):
     result = {}
     for folder, dirs, files, fd in os.fwalk(source, onerror=fail):
         parent = Path(folder).relative_to(source)
-        if watch:
-            watch(parent)
+        if visit:
+            visit(parent)
         for name in dirs.copy() + files:
             rel = parent / name
-            if ignored(rel) or (compare and not shared(rel, keepass)):
+            if ignored(rel) or rel.parts == ("apps", "rime") or (compare and not shared(rel, keepass)):
                 if name in dirs:
                     dirs.remove(name)
                 continue

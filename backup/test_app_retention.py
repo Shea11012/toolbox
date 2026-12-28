@@ -14,6 +14,8 @@ import _app_record
 import _device as device
 import app_retention as retention
 import apps
+from test_rime import installation
+import record
 
 
 class Retention(unittest.TestCase):
@@ -21,6 +23,7 @@ class Retention(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.state = self.root / 'state'
         self.source = self.root / 'source'
+        installation(self.root, self.source)
         self.source.mkdir()
         self.parent = self.state / 'apps'
         self.enterContext(patch.dict(os.environ, {
@@ -109,14 +112,17 @@ class Retention(unittest.TestCase):
         latest = self.batch('2023-04-01', 'magpie', 'rime', 'scriptcat')
         os.utime(self.parent / old, None)
         rows = retention.preview()['runs']
-        self.assertEqual(rows[old]['status'], 'eligible')
+        self.assertIn('protected', rows[old]['status'])
+        self.assertNotIn('preview_id', rows[old])
         self.assertEqual(rows[mixed]['status'], 'keep')
         self.assertEqual(rows[mixed]['reasons'], ['keepass:latest-10', 'keepass:monthly-2023-02'])
         for name in (pair, latest):
             self.assertEqual(rows[name]['apps'], ['magpie', 'rime', 'scriptcat'])
             self.assertEqual(len(rows[name]['reasons']), 3)
         with self.assertRaises(ValueError):
-            retention.remove_local(mixed, rows[old]['preview_id'])
+            retention.remove_local(mixed, '0' * 64)
+        with self.assertRaises(ValueError):
+            retention.remove_local(old, '0' * 64)
         self.assertTrue((self.parent / mixed / apps.PASSWORD).is_file())
 
     def test_keepass_last_ten_and_six_distinct_utc_months(self):
@@ -154,6 +160,83 @@ class Retention(unittest.TestCase):
         self.assertFalse(rows[second]['recorded_readback'])
         os.environ['RCLONE_CONFIG_ALIST_URL'] = 'http://127.0.0.1:2/dav'
         self.assertFalse(any(row['recorded_readback'] for row in retention.preview('cloud')['runs'].values()))
+
+    def test_layout_targets_are_not_interchangeable(self):
+        _app_record.write_root.side_effect = record.write_root
+        old = self.batch('2023-01-01', 'rime')
+        tree = device.SOURCE / 'apps/rime/archlinux'
+        tree.mkdir(parents=True)
+        (tree / 'fixture').write_bytes(b'snapshot')
+        new = apps.create(['rime']).name
+        shared = device.target_id('alist:/baidu/backup/apps/rime')
+        current = device.target_id('alist:/baidu/backup/apps/rime/myarch')
+        for name, wrong in ((old, current), (new, shared), (new, self.target)):
+            self.cloud(name, 'upload_requested', 'readback_verified', target=wrong)
+        rows = retention.preview('cloud')['runs']
+        self.assertFalse(any(row['recorded_readback'] for row in rows.values()))
+        self.assertNotIn('| 通过 |', (device.SOURCE / 'backup-record.md').read_text())
+        self.cloud(old, 'upload_requested', 'readback_verified')
+        self.cloud(new, 'upload_requested', 'readback_verified', target=current)
+        rows = retention.preview('cloud')['runs']
+        self.assertTrue(all(row['recorded_readback'] for row in rows.values()))
+        self.assertEqual(rows[old]['target'], self.target)
+        self.assertEqual(rows[new]['target'], current)
+        self.assertIn('| 已完成 | 通过 |', (device.SOURCE / 'backup-record.md').read_text())
+
+    def test_joint_windows_and_protected_branches(self):
+        paths = []
+        for host in device.DEVICES:
+            # Produce private synthetic previews with disjoint devices and months.
+            rows = {}
+
+            def add(day, app, verified=True):
+                stamp = datetime.fromisoformat(day).replace(tzinfo=timezone.utc)
+                name = f'{host}-{stamp:%Y%m%dT%H%M%SZ}-{len(rows):016x}'
+                files = sorted(apps.PAIR) if app == 'magpie' else [apps.PAYLOAD[app]]
+                version = 4 if app == 'rime' else 5
+                root, directory = apps.cloud_path(host, name, files, version)
+                rows[name] = dict(created_at=stamp.isoformat(), apps=[app], files=files, manifest_version=version,
+                                  manifest_sha256='a' * 64, remote=f'{root}/{directory}', target=device.target_id(root),
+                                  recorded_readback=verified, cloud_activity=True)
+                return name
+
+            for day in range(1, 4):
+                add(f'2023-01-0{day}', 'rime')
+            for app in ('magpie', 'scriptcat'):
+                if host == 'myarch':
+                    add('2023-01-01', app)
+                else:
+                    add('2023-01-02', app)
+                    add('2023-01-03', app)
+                    add('2023-01-04', app, False)
+            if host == 'myarch':
+                for month in range(1, 8):
+                    add(f'2022-0{month}-01', 'keepass')
+            else:
+                for day in range(1, 13):
+                    add(f'2023-01-{day:02d}', 'keepass')
+            plan = dict(device=host, offline=True, scope='cloud', runs=rows)
+            plan['summary_sha256'] = device.scope(json.dumps(plan, sort_keys=True))
+            paths.append(self.root / (host + '.json'))
+            apps._write(paths[-1], json.dumps(plan).encode())
+        with patch.object(retention, 'roots', side_effect=AssertionError):
+            result = json.loads(self.cli('--joint', *map(str, paths)))['runs']
+        kept = [row for row in result.values() if row['status'] == 'keep']
+        for app, count in [('magpie', 2), ('scriptcat', 2), ('keepass', 15), ('rime', 4)]:
+            self.assertEqual(sum(app in row['apps'] for row in kept), count)
+        for row in result.values():
+            self.assertNotIn('preview_id', row)
+            if row['status'] != 'keep':
+                self.assertIn('protected', row['status'])
+            if not row['recorded_readback'] or (row['device'] == 'myarch' and row['apps'][0] in ('magpie', 'scriptcat')):
+                self.assertIn('protected', row['status'])
+        with self.assertRaises(ValueError):
+            retention.joint(paths[:1] * 2)
+        with self.assertRaises(SystemExit):
+            self.cli('--joint', *map(str, paths), '--apply', 'anything')
+        paths[0].write_text(paths[0].read_text().replace('myarch', 'y7000p'))
+        with self.assertRaises(ValueError):
+            retention.joint(paths)
 
     def test_any_cloud_attempt_protects_local_original(self):
         first, _, _ = self.three()
@@ -286,8 +369,8 @@ class Retention(unittest.TestCase):
             self.cli(*args)
 
     def test_one_named_local_removal_and_replay(self):
-        first = self.batch('2022-01-01', 'magpie', 'rime')
-        others = [self.batch(f'2023-01-0{day}', 'magpie', 'rime') for day in range(1, 4)]
+        first = self.batch('2022-01-01', 'rime')
+        others = [self.batch(f'2023-01-0{day}', 'rime') for day in range(1, 4)]
         args = self.options(first)
         history = self.history.read_bytes()
         with patch.object(apps, '_recover', wraps=apps._recover) as recovery:
